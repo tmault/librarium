@@ -1,0 +1,28 @@
+name: librarium
+
+services:
+  librarium:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: librarium:latest
+    container_name: librarium
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      CALIBRE_LIBRARY_PATH: /calibre-library
+      CWA_APP_DB_PATH: /cwa/app.db
+      CWA_PUBLIC_URL: ${CWA_PUBLIC_URL:-http://localhost:8083}
+      CACHE_DIR: /data/cache
+      ALLOW_DIRECT_DOWNLOAD: "true"
+      TZ: ${TZ:-UTC}
+    volumes:
+      # Mount your Calibre / Calibre-Web-Automated library directory read-only
+      - ${CALIBRE_LIBRARY_HOST_PATH:-./sample-library}:/calibre-library:ro
+      # Optional: mount CWA app.db read-only to import CWA shelves and reading status
+      # - /path/to/calibre-web-automated/app.db:/cwa/app.db:ro
+      - librarium-cache:/data/cache
+
+volumes:
+  librarium-cache:

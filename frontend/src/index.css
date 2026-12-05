@@ -1,0 +1,269 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ------------------------------------------------------------------ */
+/*  Librarium — Editorial Warmth Meets Spatial Precision               */
+/*  Theme tokens: smoked espresso (evening) / warm alabaster (daylight) */
+/* ------------------------------------------------------------------ */
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    @apply font-sans antialiased;
+  }
+
+  ::selection {
+    background: color-mix(in srgb, var(--accent, #fbbf24) 35%, transparent);
+  }
+}
+
+.theme-evening {
+  --glass-bg: rgba(24, 18, 12, 0.66);
+  --glass-bg-strong: rgba(19, 14, 9, 0.84);
+  --glass-border: rgba(255, 236, 210, 0.09);
+  --glass-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+  --ink: #f5efe6;
+  --ink-soft: rgba(245, 239, 230, 0.66);
+  --ink-faint: rgba(245, 239, 230, 0.4);
+  --chip-bg: rgba(255, 240, 220, 0.07);
+  --chip-bg-hover: rgba(255, 240, 220, 0.14);
+  --accent: #fbbf24;
+  --accent-strong: #f59e0b;
+  --accent-ink: #231a0e;
+  color-scheme: dark;
+}
+
+.theme-daylight {
+  --glass-bg: rgba(250, 246, 238, 0.72);
+  --glass-bg-strong: rgba(252, 249, 243, 0.88);
+  --glass-border: rgba(87, 66, 40, 0.14);
+  --glass-shadow: 0 12px 36px rgba(80, 60, 30, 0.18);
+  --ink: #2b2118;
+  --ink-soft: rgba(43, 33, 24, 0.68);
+  --ink-faint: rgba(43, 33, 24, 0.45);
+  --chip-bg: rgba(87, 66, 40, 0.07);
+  --chip-bg-hover: rgba(87, 66, 40, 0.13);
+  --accent: #d97706;
+  --accent-strong: #b45309;
+  --accent-ink: #fff8ec;
+  color-scheme: light;
+}
+
+@layer components {
+  /* --- Glass surfaces --- */
+  .glass {
+    background: var(--glass-bg);
+    border: 1px solid var(--glass-border);
+    box-shadow: var(--glass-shadow);
+    backdrop-filter: blur(18px) saturate(1.15);
+    -webkit-backdrop-filter: blur(18px) saturate(1.15);
+  }
+
+  .glass-strong {
+    background: var(--glass-bg-strong);
+    border: 1px solid var(--glass-border);
+    box-shadow: var(--glass-shadow);
+    backdrop-filter: blur(24px) saturate(1.2);
+    -webkit-backdrop-filter: blur(24px) saturate(1.2);
+  }
+
+  /* --- Ink (text) tones --- */
+  .t-ink {
+    color: var(--ink);
+  }
+  .t-soft {
+    color: var(--ink-soft);
+  }
+  .t-faint {
+    color: var(--ink-faint);
+  }
+  .t-accent {
+    color: var(--accent);
+  }
+
+  /* --- Chips & pills --- */
+  .chip {
+    @apply inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition-colors duration-150;
+    background: var(--chip-bg);
+    color: var(--ink-soft);
+    border: 1px solid transparent;
+  }
+  button.chip:hover,
+  a.chip:hover {
+    background: var(--chip-bg-hover);
+    color: var(--ink);
+  }
+  .chip-active {
+    background: color-mix(in srgb, var(--accent) 16%, transparent);
+    color: var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+  }
+  button.chip-active:hover,
+  a.chip-active:hover {
+    background: color-mix(in srgb, var(--accent) 26%, transparent);
+    color: var(--accent);
+  }
+
+  /* --- Icon buttons --- */
+  .icon-btn {
+    @apply inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-all duration-150;
+    background: var(--chip-bg);
+    color: var(--ink-soft);
+  }
+  .icon-btn:hover {
+    background: var(--chip-bg-hover);
+    color: var(--ink);
+    transform: translateY(-1px);
+  }
+  .icon-btn:active {
+    transform: translateY(0);
+  }
+  .icon-btn-active {
+    background: color-mix(in srgb, var(--accent) 18%, transparent);
+    color: var(--accent);
+  }
+
+  /* --- Warm brass primary CTA --- */
+  .brass-btn {
+    @apply inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition-all duration-150;
+    background: linear-gradient(135deg, var(--accent), var(--accent-strong));
+    color: var(--accent-ink);
+    box-shadow: 0 4px 18px color-mix(in srgb, var(--accent) 30%, transparent);
+  }
+  .brass-btn:hover {
+    filter: brightness(1.07);
+    transform: translateY(-1px);
+  }
+  .brass-btn:active {
+    transform: translateY(0);
+  }
+  .brass-btn:disabled,
+  .brass-btn[aria-disabled='true'] {
+    filter: grayscale(0.6) opacity(0.55);
+    pointer-events: none;
+  }
+
+  /* --- Form fields --- */
+  .field-select {
+    @apply w-full cursor-pointer rounded-lg px-2 py-1.5 text-xs outline-none transition-colors;
+    background: var(--chip-bg);
+    color: var(--ink);
+    border: 1px solid var(--glass-border);
+  }
+  .field-select:hover {
+    background: var(--chip-bg-hover);
+  }
+  .field-select:focus {
+    border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+  }
+
+  .search-input {
+    @apply w-full bg-transparent text-sm outline-none;
+    color: var(--ink);
+  }
+  .search-input::placeholder {
+    color: var(--ink-faint);
+  }
+
+  .kbd {
+    @apply inline-flex items-center rounded-md px-1.5 py-0.5 font-sans text-[10px] font-semibold;
+    background: var(--chip-bg);
+    color: var(--ink-faint);
+    border: 1px solid var(--glass-border);
+  }
+
+  /* --- Slim scrollbars for drawers & results --- */
+  .scroll-slim {
+    scrollbar-width: thin;
+    scrollbar-color: var(--chip-bg-hover) transparent;
+  }
+  .scroll-slim::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  .scroll-slim::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  .scroll-slim::-webkit-scrollbar-thumb {
+    background: var(--chip-bg-hover);
+    border-radius: 999px;
+  }
+  .scroll-slim::-webkit-scrollbar-thumb:hover {
+    background: color-mix(in srgb, var(--accent) 40%, transparent);
+  }
+
+  /* --- Motion --- */
+  .animate-fade-in {
+    animation: librarium-fade-in 0.25s ease both;
+  }
+  .animate-pop-in {
+    animation: librarium-pop-in 0.18s cubic-bezier(0.2, 0.9, 0.3, 1.2) both;
+  }
+  .animate-slide-in-right {
+    animation: librarium-slide-in-right 0.28s cubic-bezier(0.25, 0.8, 0.3, 1) both;
+  }
+  .animate-rise {
+    animation: librarium-rise 0.35s cubic-bezier(0.25, 0.8, 0.3, 1) both;
+  }
+  .animate-glow {
+    animation: librarium-glow 1.6s ease-in-out infinite;
+  }
+}
+
+@keyframes librarium-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes librarium-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes librarium-slide-in-right {
+  from {
+    opacity: 0;
+    transform: translateX(32px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes librarium-rise {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes librarium-glow {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
