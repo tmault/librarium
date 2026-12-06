@@ -12,6 +12,11 @@ import { createSpineAtlas, spineTileUv, SPINE_BATCH } from './spineAtlas';
  */
 
 const TRANSITION_TIME = 0.55;
+/** three.js clamps this to the GPU's real limit (renderer.capabilities.getMaxAnisotropy()). */
+const MAX_ANISOTROPY = 16;
+/** Inset each cover atlas tile by 1.5% so mip filtering never bleeds neighbours. */
+const COVER_INSET = 0.015;
+const COVER_LIFT: Record<LightingMode, number> = { evening: 0.09, daylight: 0.0 };
 
 interface BookRecord {
   book: BookSummary;
@@ -96,6 +101,7 @@ const FRAG_PARS = /* glsl */ `
 uniform sampler2D uCoverAtlas;
 uniform sampler2D uSpineAtlas;
 uniform float uTime;
+uniform float uCoverLift;
 varying vec2 vCoverUv;
 varying vec2 vSpineUv;
 varying vec3 vBookColor;
@@ -109,12 +115,18 @@ float bookHash(vec2 p) {
 
 const FRAG_MAP = /* glsl */ `
 vec3 faceN = normalize(vFaceNormal);
+vec3 bookCoverLift = vec3(0.0);
 if (faceN.z > 0.5) {
-	// Front cover: real atlas tile.
-	diffuseColor.rgb *= texture2D(uCoverAtlas, vCoverUv).rgb;
+	// Front cover: real atlas tile (+ evening self-illumination lift).
+	vec3 coverTex = texture2D(uCoverAtlas, vCoverUv).rgb;
+	diffuseColor.rgb *= coverTex;
+	bookCoverLift = coverTex * uCoverLift;
 } else if (faceN.x < -0.5) {
-	// Spine: typographic atlas tile.
-	diffuseColor.rgb *= texture2D(uSpineAtlas, vSpineUv).rgb;
+	// Spine: typographic atlas tile with fake shelf-recess AO — darker under
+	// the overhanging shelf above (top) and along the shelf contact line.
+	float ao = mix(0.68, 1.0, 1.0 - smoothstep(0.84, 1.0, vFaceUv.y))
+		* mix(0.84, 1.0, smoothstep(0.0, 0.06, vFaceUv.y));
+	diffuseColor.rgb *= texture2D(uSpineAtlas, vSpineUv).rgb * ao;
 } else if (faceN.z < -0.5) {
 	// Back cover: woven cloth in the book's dominant color.
 	float cloth = bookHash(floor(vFaceUv * 180.0));
@@ -125,10 +137,13 @@ if (faceN.z > 0.5) {
 	float lines = smoothstep(0.35, 0.65, fract(coord * 46.0));
 	float speck = bookHash(floor(vFaceUv * 220.0));
 	diffuseColor.rgb *= vec3(0.925, 0.894, 0.827) * (0.84 + 0.13 * lines + 0.05 * speck);
+	// Top page edges sit deep in the cubby shadow.
+	if (faceN.y > 0.5) diffuseColor.rgb *= 0.58;
 }
 `;
 
 const FRAG_STATE = /* glsl */ `
+outgoingLight += bookCoverLift;
 float hstate = vState.y;
 if (hstate < 0.5) {
 	float gray = dot(outgoingLight, vec3(0.299, 0.587, 0.114));
@@ -149,7 +164,7 @@ export async function loadCoverAtlas(index: number, version: string): Promise<TH
   try {
     const tex = await loader.loadAsync(`/api/atlases/${index}?v=${encodeURIComponent(version)}`);
     tex.colorSpace = THREE.SRGBColorSpace;
-    tex.anisotropy = 8;
+    tex.anisotropy = MAX_ANISOTROPY;
     return tex;
   } catch {
     const canvas = document.createElement('canvas');
@@ -172,6 +187,7 @@ export class BookRenderer {
   private records = new Map<number, BookRecord>();
   private scene: THREE.Scene;
   private timeUniform = { value: 0 };
+  private coverLiftUniform = { value: COVER_LIFT.evening };
   private animT = 1;
   private transitioning = false;
   private stateDirty = false;
@@ -217,11 +233,13 @@ export class BookRenderer {
     const color = new THREE.Color();
 
     books.forEach((book, slot) => {
+      const tileU = 1 / Math.max(1, cols);
+      const tileV = 1 / Math.max(1, rows);
       const cu = {
-        uOffset: (book.atlasCol ?? 0) / Math.max(1, cols),
-        vOffset: 1 - ((book.atlasRow ?? 0) + 1) / Math.max(1, rows),
-        uScale: 1 / Math.max(1, cols),
-        vScale: 1 / Math.max(1, rows),
+        uOffset: (book.atlasCol ?? 0) * tileU + tileU * COVER_INSET,
+        vOffset: 1 - ((book.atlasRow ?? 0) + 1) * tileV + tileV * COVER_INSET,
+        uScale: tileU * (1 - 2 * COVER_INSET),
+        vScale: tileV * (1 - 2 * COVER_INSET),
       };
       coverUv.set([cu.uOffset, cu.vOffset, cu.uScale, cu.vScale], slot * 4);
       const su = spineTileUv(slot);
@@ -249,6 +267,7 @@ export class BookRenderer {
       shader.uniforms.uCoverAtlas = { value: fallbackCover };
       shader.uniforms.uSpineAtlas = { value: spineTex };
       shader.uniforms.uTime = this.timeUniform;
+      shader.uniforms.uCoverLift = this.coverLiftUniform;
       shader.vertexShader = shader.vertexShader
         .replace('#include <common>', '#include <common>\n' + VERT_PARS)
         .replace('#include <begin_vertex>', VERT_BODY)
@@ -258,7 +277,7 @@ export class BookRenderer {
         .replace('#include <map_fragment>', FRAG_MAP)
         .replace('#include <opaque_fragment>', FRAG_STATE);
     };
-    material.customProgramCacheKey = () => 'librarium-book-v1';
+    material.customProgramCacheKey = () => 'librarium-book-v2';
 
     const mesh = new THREE.InstancedMesh(geometry, material, count);
     mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -375,8 +394,9 @@ export class BookRenderer {
     }
   }
 
-  setLightingMood(_mode: LightingMode): void {
-    // Wired to uCoverLift uniform in Group C.
+  /** Evening: gentle self-illumination on covers so they stay legible without blooming. */
+  setLightingMood(mode: LightingMode): void {
+    this.coverLiftUniform.value = COVER_LIFT[mode] ?? 0;
   }
 
   getRecord(bookId: number): BookRecord | undefined {
@@ -385,6 +405,10 @@ export class BookRenderer {
 
   get books(): BookSummary[] {
     return [...this.records.values()].map((r) => r.book);
+  }
+
+  get isTransitioning(): boolean {
+    return this.transitioning;
   }
 
   raycast(ray: THREE.Raycaster): BookHit | null {

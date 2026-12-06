@@ -1,5 +1,7 @@
 import * as THREE from 'three';
+import type { LayoutMode } from '../types/library';
 import type { WorldBounds } from './layoutEngine';
+import { CEILING_Y_HALL, CEILING_Y_ROTUNDA, ROOM_MARGIN } from './sceneConstants';
 
 /**
  * Silky critically-damped orbit / pan / dolly controller with cinematic
@@ -22,6 +24,10 @@ interface Flight {
   toSph: Spherical;
 }
 
+/** Keep the eye this far inside the walls / below the ceiling. */
+const WALL_CLEARANCE = 0.6;
+const MIN_EYE_Y = 0.9;
+
 function easeInOutCubic(t: number): number {
   return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
 }
@@ -41,6 +47,10 @@ export class CameraController {
   private keys = new Set<string>();
   private overview: { pos: THREE.Vector3; target: THREE.Vector3 } | null = null;
   private disposed = false;
+  private ceilingY = CEILING_Y_HALL;
+  /** Longest orbit radius that keeps the eye inside the room along the current view direction. */
+  private maxRadius = Infinity;
+  private tmpDir = new THREE.Vector3();
 
   constructor(camera: THREE.PerspectiveCamera, dom: HTMLElement) {
     this.camera = camera;
@@ -55,14 +65,33 @@ export class CameraController {
 
   setBounds(bounds: WorldBounds): void {
     this.bounds = bounds;
-    const cx = (bounds.minX + bounds.maxX) / 2;
-    const cz = (bounds.minZ + bounds.maxZ) / 2;
-    const span = Math.max(bounds.maxX - bounds.minX, bounds.maxZ - bounds.minZ);
+    this.rebuildOverview();
+  }
+
+  /** Room height depends on the layout (the rotunda dome is taller than the hall's coffers). */
+  setLayoutMode(mode: LayoutMode): void {
+    this.ceilingY = mode === 'rotunda' ? CEILING_Y_ROTUNDA : CEILING_Y_HALL;
+    this.rebuildOverview();
+  }
+
+  /** Current (smoothed) look-at point, e.g. for focusing the lamp light pool. */
+  getTarget(): THREE.Vector3 {
+    return this.targetCur;
+  }
+
+  private rebuildOverview(): void {
+    const b = this.bounds;
+    const cx = (b.minX + b.maxX) / 2;
+    const cz = (b.minZ + b.maxZ) / 2;
+    const span = Math.max(b.maxX - b.minX, b.maxZ - b.minZ);
     const radius = THREE.MathUtils.clamp(span * 0.45 + 5, 12, 70);
-    this.overview = {
-      pos: new THREE.Vector3(cx + radius * 0.26, radius * 0.4, cz + radius * 0.72),
-      target: new THREE.Vector3(cx, 1.1, cz),
-    };
+    const inset = ROOM_MARGIN - WALL_CLEARANCE - 0.25;
+    const pos = new THREE.Vector3(
+      Math.min(cx + radius * 0.26, b.maxX + inset),
+      Math.min(radius * 0.4, this.ceilingY - WALL_CLEARANCE - 0.5),
+      Math.min(cz + radius * 0.72, b.maxZ + inset),
+    );
+    this.overview = { pos, target: new THREE.Vector3(cx, 1.1, cz) };
   }
 
   /** Snap or fly to the grand overview. */
@@ -123,7 +152,9 @@ export class CameraController {
 
   zoomBy(deltaY: number): void {
     this.cancelFlight();
-    this.sphDes.radius = THREE.MathUtils.clamp(this.sphDes.radius * Math.exp(deltaY * 0.0012), 1.1, 120);
+    // Never let the desired radius run away behind a wall: zooming back in must respond at once.
+    const from = Math.min(this.sphDes.radius, Math.max(1.1, this.maxRadius));
+    this.sphDes.radius = THREE.MathUtils.clamp(from * Math.exp(deltaY * 0.0012), 1.1, 120);
   }
 
   /** Current azimuth for the minimap. */
@@ -179,14 +210,44 @@ export class CameraController {
   }
 
   private applyCamera(): void {
-    const { radius, theta, phi } = this.sphCur;
+    const { theta, phi } = this.sphCur;
     const sinPhi = Math.sin(phi);
+    const dir = this.tmpDir.set(sinPhi * Math.sin(theta), Math.cos(phi), sinPhi * Math.cos(theta));
+    // Spring-arm: shorten the boom so the eye stays inside the hall walls and under the ceiling.
+    this.maxRadius = this.radiusInsideRoom(this.targetCur, dir);
+    const radius = Math.min(this.sphCur.radius, this.maxRadius);
+    const lo = this.roomMin();
+    const hi = this.roomMax();
     this.camera.position.set(
-      this.targetCur.x + radius * sinPhi * Math.sin(theta),
-      Math.max(0.28, this.targetCur.y + radius * Math.cos(phi)),
-      this.targetCur.z + radius * sinPhi * Math.cos(theta),
+      THREE.MathUtils.clamp(this.targetCur.x + radius * dir.x, lo.x, hi.x),
+      THREE.MathUtils.clamp(this.targetCur.y + radius * dir.y, lo.y, hi.y),
+      THREE.MathUtils.clamp(this.targetCur.z + radius * dir.z, lo.z, hi.z),
     );
     this.camera.lookAt(this.targetCur);
+  }
+
+  private roomMin(): THREE.Vector3 {
+    const m = ROOM_MARGIN - WALL_CLEARANCE;
+    return new THREE.Vector3(this.bounds.minX - m, MIN_EYE_Y, this.bounds.minZ - m);
+  }
+
+  private roomMax(): THREE.Vector3 {
+    const m = ROOM_MARGIN - WALL_CLEARANCE;
+    return new THREE.Vector3(this.bounds.maxX + m, this.ceilingY - WALL_CLEARANCE, this.bounds.maxZ + m);
+  }
+
+  /** Distance along `dir` from `origin` before leaving the room box. */
+  private radiusInsideRoom(origin: THREE.Vector3, dir: THREE.Vector3): number {
+    const lo = this.roomMin();
+    const hi = this.roomMax();
+    let t = Infinity;
+    for (const axis of ['x', 'y', 'z'] as const) {
+      const d = dir[axis];
+      if (Math.abs(d) < 1e-6) continue;
+      const exit = ((d > 0 ? hi[axis] : lo[axis]) - origin[axis]) / d;
+      if (exit > 0) t = Math.min(t, exit);
+    }
+    return Math.max(0.5, t);
   }
 
   private setSphFrom(pos: THREE.Vector3, target: THREE.Vector3, out: Spherical): void {

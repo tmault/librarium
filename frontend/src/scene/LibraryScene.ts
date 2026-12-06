@@ -14,7 +14,16 @@ import { BookRenderer, loadCoverAtlas } from './bookRenderer';
 import { CameraController } from './cameraController';
 import { HeroBook } from './inspectBook';
 import { computeLayout, type LayoutResult } from './layoutEngine';
+import type { HeroLightPose } from './lightingRig';
 import { createEnvironment, createMaterials, type MaterialSet } from './materials';
+import { PostFX } from './postfx';
+
+/** Max device pixel ratio — 1.5 keeps HDR bloom + MSAA affordable on retina screens. */
+const MAX_DPR = 1.5;
+/** How long to keep refreshing shadows after an animated layout change (covers the book flight). */
+const LAYOUT_SHADOW_HOLD = 2.8;
+/** Short shadow refresh window after a hover / selection nudges a book on its shelf. */
+const NUDGE_SHADOW_HOLD = 0.6;
 
 /**
  * Librarium — the self-contained 3D interactive library engine.
@@ -34,6 +43,17 @@ export class LibraryScene {
   private raf = 0;
   private disposed = false;
   private resizeObserver: ResizeObserver;
+  private postfx: PostFX;
+  private dpr = 1;
+  /** Clock time until which the on-demand shadow map is re-rendered every frame. */
+  private shadowHoldUntil = 0;
+  private heroPose: HeroLightPose = {
+    pos: new THREE.Vector3(),
+    cameraRight: new THREE.Vector3(),
+    cameraUp: new THREE.Vector3(),
+    towardCamera: new THREE.Vector3(),
+  };
+  private tmpBack = new THREE.Vector3();
 
   private payload: LibraryPayload | null = null;
   private bookMap = new Map<number, BookSummary>();
@@ -72,13 +92,20 @@ export class LibraryScene {
     this.container = container;
     this.callbacks = callbacks;
 
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    // MSAA happens in the HalfFloat composer target, so the default framebuffer needs none.
+    this.renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+    this.dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
+    this.renderer.setPixelRatio(this.dpr);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.05;
+    // Neutral tone mapping keeps cover blues/reds/whites true (no ACES orange shift).
+    // Applied by the OutputPass at the end of the post chain.
+    this.renderer.toneMapping = THREE.NeutralToneMapping;
+    this.renderer.toneMappingExposure = 1.0;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    // Shadows are rendered on demand (see invalidateShadows) — a big FPS win for a static hall.
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
     const canvas = this.renderer.domElement;
     canvas.style.width = '100%';
     canvas.style.height = '100%';
@@ -90,11 +117,14 @@ export class LibraryScene {
     this.camera = new THREE.PerspectiveCamera(55, 1, 0.1, 400);
     this.camera.position.set(8, 12, 22);
 
-    this.mats = createMaterials();
+    this.mats = createMaterials(this.renderer);
     this.envTexture = createEnvironment(this.renderer);
     this.scene.environment = this.envTexture;
 
+    this.postfx = new PostFX(this.renderer, this.scene, this.camera, this.lightingMode);
+
     this.controller = new CameraController(this.camera, canvas);
+    this.controller.setLayoutMode(this.layoutMode);
     this.controller.onResetRequest = () => this.resetCamera();
     this.controller.onEscape = () => this.selectBookById(null);
 
@@ -125,6 +155,7 @@ export class LibraryScene {
     const token = ++this.buildToken;
     const result = computeLayout(payload, this.layoutMode, this.groupingMode);
     this.layoutResult = result;
+    this.controller.setLayoutMode(this.layoutMode);
     this.controller.setBounds(result.worldBounds);
     this.rebuildHighlightedPoints();
 
@@ -148,6 +179,7 @@ export class LibraryScene {
       );
       this.callbacks.onSectionsChange(result.sections);
       this.cameraDirty = true;
+      this.invalidateShadows();
       if (this.firstBuild) {
         this.firstBuild = false;
         this.controller.reset(false);
@@ -162,6 +194,7 @@ export class LibraryScene {
   setLayout(layout: LayoutMode): void {
     if (this.disposed || layout === this.layoutMode) return;
     this.layoutMode = layout;
+    this.controller.setLayoutMode(layout);
     this.rebuildLayout(true);
   }
 
@@ -176,6 +209,7 @@ export class LibraryScene {
     this.lightingMode = lighting;
     this.architecture?.setMood(lighting);
     this.bookRenderer?.setLightingMood(lighting);
+    this.postfx.setMood(lighting);
   }
 
   setHighlightedBookIds(ids: Set<number> | null): void {
@@ -214,6 +248,7 @@ export class LibraryScene {
     this.selectedId = bookId;
     this.bookRenderer.setHidden(bookId);
     this.hero = new HeroBook(this.scene, book, { pos: rec.pos.clone(), quat: rec.quat.clone() });
+    this.invalidateShadows(NUDGE_SHADOW_HOLD);
     this.callbacks.onSelectBook(book);
     if (flyTo) this.flyToBook(bookId);
   }
@@ -283,6 +318,7 @@ export class LibraryScene {
     canvas.removeEventListener('pointerleave', this.onPointerLeave);
     this.controller.dispose();
     this.teardownWorld();
+    this.postfx.dispose();
     this.mats.dispose();
     this.envTexture.dispose();
     this.scene.environment = null;
@@ -348,6 +384,13 @@ export class LibraryScene {
     this.rebuildHighlightedPoints();
     this.callbacks.onSectionsChange(result.sections);
     this.cameraDirty = true;
+    this.invalidateShadows(animate ? LAYOUT_SHADOW_HOLD : 0);
+  }
+
+  /** Re-render the on-demand shadow map now, and keep doing so for `hold` seconds. */
+  private invalidateShadows(hold = 0): void {
+    this.renderer.shadowMap.needsUpdate = true;
+    this.shadowHoldUntil = Math.max(this.shadowHoldUntil, this.clock.elapsedTime + hold);
   }
 
   private deselect(): void {
@@ -363,6 +406,7 @@ export class LibraryScene {
       };
       hero.returnToShelf();
       this.returningHero = hero;
+      this.invalidateShadows(NUDGE_SHADOW_HOLD);
     } else {
       this.bookRenderer?.setHidden(null);
     }
@@ -391,7 +435,10 @@ export class LibraryScene {
   private resize(): void {
     const w = Math.max(1, this.container.clientWidth);
     const h = Math.max(1, this.container.clientHeight);
+    this.dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
+    this.renderer.setPixelRatio(this.dpr);
     this.renderer.setSize(w, h, false);
+    this.postfx.setSize(w, h, this.dpr);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
   }
@@ -495,6 +542,7 @@ export class LibraryScene {
     if (id !== this.hoverId) {
       this.hoverId = id;
       this.bookRenderer?.setHover(id);
+      this.invalidateShadows(NUDGE_SHADOW_HOLD);
       this.callbacks.onHoverBook(book, book ? { x: e.clientX, y: e.clientY } : null);
     } else if (book) {
       this.callbacks.onHoverBook(book, { x: e.clientX, y: e.clientY });
@@ -560,9 +608,41 @@ export class LibraryScene {
       if (this.returningHero.isGone) this.returningHero = null;
     }
     this.architecture?.update(dt, time);
-    this.renderer.render(this.scene, this.camera);
+    this.updateLighting(dt, time);
+    this.postfx.render(dt);
     this.maybeEmitCamera(time);
   };
+
+  /** Drive the lamp pool / hero key light, post FX, and on-demand shadow invalidation. */
+  private updateLighting(dt: number, time: number): void {
+    const rig = this.architecture?.rig;
+    const hero = this.hero && !this.hero.isGone ? this.hero : null;
+    if (rig) {
+      rig.setFocus(this.controller.getTarget());
+      if (hero) {
+        const pose = this.heroPose;
+        hero.group.getWorldPosition(pose.pos);
+        this.camera.matrixWorld.extractBasis(pose.cameraRight, pose.cameraUp, this.tmpBack);
+        pose.towardCamera.copy(this.camera.position).sub(pose.pos).normalize();
+        rig.setHero(pose);
+      } else {
+        rig.setHero(null);
+      }
+    }
+    this.postfx.setInspecting(!!hero);
+    this.postfx.update(dt);
+
+    const books = this.bookRenderer as unknown as { isTransitioning?: boolean } | null;
+    if (
+      time < this.shadowHoldUntil ||
+      rig?.isTransitioning ||
+      books?.isTransitioning ||
+      hero ||
+      this.returningHero
+    ) {
+      this.renderer.shadowMap.needsUpdate = true;
+    }
+  }
 
   private maybeEmitCamera(time: number): void {
     if (time - this.lastEmit < 0.066) return;

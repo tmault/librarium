@@ -5,7 +5,9 @@ import { mulberry32 } from './materials';
 /**
  * Client-generated typographic spine atlases.
  * One 2048×2048 Canvas2D atlas per batch of up to 256 books:
- * 32 columns × 8 rows of 64×256px spine tiles.
+ * 32 columns × 8 rows of 64×256px cells. Each cell holds a 60×252px spine
+ * design surrounded by a 2px bleed gutter (edge pixels replicated), and the
+ * UVs are inset by half a texel, so mip filtering never pulls in a neighbour.
  */
 
 export const SPINE_COLS = 32;
@@ -13,6 +15,10 @@ export const SPINE_ROWS = 8;
 export const SPINE_TILE_W = 64;
 export const SPINE_TILE_H = 256;
 export const SPINE_BATCH = SPINE_COLS * SPINE_ROWS; // 256
+const GUTTER = 2;
+const ATLAS_W = SPINE_COLS * SPINE_TILE_W;
+const ATLAS_H = SPINE_ROWS * SPINE_TILE_H;
+const MAX_ANISOTROPY = 16;
 
 export interface SpineTileUv {
   uOffset: number;
@@ -24,11 +30,17 @@ export interface SpineTileUv {
 export function spineTileUv(slot: number): SpineTileUv {
   const col = slot % SPINE_COLS;
   const row = Math.floor(slot / SPINE_COLS);
+  const innerW = SPINE_TILE_W - GUTTER * 2;
+  const innerH = SPINE_TILE_H - GUTTER * 2;
+  // Canvas y grows downward; CanvasTexture flips Y so v = 1 − y / H.
+  const left = col * SPINE_TILE_W + GUTTER + 0.5;
+  const top = row * SPINE_TILE_H + GUTTER + 0.5;
+  const bottom = row * SPINE_TILE_H + GUTTER + innerH - 0.5;
   return {
-    uOffset: col / SPINE_COLS,
-    vOffset: 1 - (row + 1) / SPINE_ROWS,
-    uScale: 1 / SPINE_COLS,
-    vScale: 1 / SPINE_ROWS,
+    uOffset: left / ATLAS_W,
+    vOffset: 1 - bottom / ATLAS_H,
+    uScale: (innerW - 1) / ATLAS_W,
+    vScale: (bottom - top) / ATLAS_H,
   };
 }
 
@@ -47,7 +59,50 @@ function fitText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number):
   return t.trimEnd() + '…';
 }
 
-/** Draw one spine tile (vertical book spine, text reads top→bottom). */
+const _lumColor = new THREE.Color();
+function luminance(css: string): number {
+  _lumColor.set(css); // linear-sRGB components
+  return 0.2126 * _lumColor.r + 0.7152 * _lumColor.g + 0.0722 * _lumColor.b;
+}
+
+function contrast(a: string, b: string): number {
+  const la = luminance(a);
+  const lb = luminance(b);
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+}
+
+/** Preferred ink if it reads clearly on `bg`, else crisp ivory / near-black. */
+function inkOn(bg: string, preferred?: string): string {
+  if (preferred && contrast(preferred, bg) >= 4.5) return preferred;
+  return luminance(bg) > 0.22 ? '#1b130b' : '#fbf5e8';
+}
+
+/** Draw a font at the largest size (≤ base) that fits, with ellipsis as last resort. */
+function setFittedFont(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number,
+  style: string,
+  basePx: number,
+  minPx: number,
+  family: string,
+): string {
+  let px = basePx;
+  ctx.font = `${style} ${px}px ${family}`;
+  while (px > minPx && ctx.measureText(text).width > maxWidth) {
+    px -= 1;
+    ctx.font = `${style} ${px}px ${family}`;
+  }
+  return fitText(ctx, text, maxWidth);
+}
+
+const SERIF = 'Georgia, "Times New Roman", serif';
+
+/**
+ * Draw one spine design (vertical book spine, title reads top→bottom).
+ * `k` scales every pixel measurement relative to the 60px-wide atlas spine.
+ * Deliberately free of high-frequency texture so it stays crisp from 2–4 m.
+ */
 function drawSpineTile(
   ctx: CanvasRenderingContext2D,
   book: BookSummary,
@@ -55,74 +110,67 @@ function drawSpineTile(
   y: number,
   w: number,
   h: number,
-  titleFont: string,
-  authorFont: string,
+  k: number,
 ): void {
-  const rand = mulberry32(book.id * 2654435761);
   const primary = book.color?.primary ?? '#5a4632';
   const secondary = book.color?.secondary ?? '#c9a227';
-  const textColor = book.color?.text ?? '#f5efe2';
+  const titleInk = inkOn(primary, book.color?.text);
+  const foil = luminance(primary) > 0.35 ? '#4a3418' : '#d8b25a';
+  const bandTop = y + h * 0.82;
 
   ctx.save();
   ctx.beginPath();
   ctx.rect(x, y, w, h);
   ctx.clip();
 
-  // Base cloth color.
+  // Cloth + contrasting author band in the bottom 18%.
   ctx.fillStyle = primary;
   ctx.fillRect(x, y, w, h);
+  ctx.fillStyle = secondary;
+  ctx.fillRect(x, bandTop, w, y + h - bandTop);
 
-  // Woven linen noise.
-  const specks = Math.floor(w * h * 0.045);
-  for (let i = 0; i < specks; i++) {
-    const light = rand() > 0.5;
-    ctx.fillStyle = light ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.07)';
-    ctx.fillRect(x + rand() * w, y + rand() * h, 1, 1);
-  }
+  // Crisp foil bands: head double-rule, and a rule capping the author band.
+  ctx.fillStyle = foil;
+  const ruleX = x + w * 0.1;
+  const ruleW = w * 0.8;
+  ctx.fillRect(ruleX, y + h * 0.034, ruleW, Math.max(2, 3 * k));
+  ctx.fillRect(ruleX, y + h * 0.034 + 6 * k, ruleW, Math.max(1, 1.5 * k));
+  ctx.fillRect(x, bandTop - 3 * k, w, Math.max(2, 2.5 * k));
+  ctx.fillRect(ruleX, y + h - h * 0.03 - 2 * k, ruleW, Math.max(1, 1.5 * k));
 
-  // Rounded-spine illusion: darker toward both long edges.
+  // Smooth rounded-spine shading (low-frequency only — no aliasing at distance).
   const grad = ctx.createLinearGradient(x, 0, x + w, 0);
-  grad.addColorStop(0, 'rgba(0,0,0,0.42)');
-  grad.addColorStop(0.18, 'rgba(0,0,0,0.06)');
-  grad.addColorStop(0.5, 'rgba(255,255,255,0.10)');
-  grad.addColorStop(0.82, 'rgba(0,0,0,0.06)');
-  grad.addColorStop(1, 'rgba(0,0,0,0.42)');
+  grad.addColorStop(0, 'rgba(0,0,0,0.38)');
+  grad.addColorStop(0.16, 'rgba(0,0,0,0.08)');
+  grad.addColorStop(0.42, 'rgba(255,255,255,0.11)');
+  grad.addColorStop(0.58, 'rgba(255,255,255,0.05)');
+  grad.addColorStop(0.86, 'rgba(0,0,0,0.10)');
+  grad.addColorStop(1, 'rgba(0,0,0,0.40)');
   ctx.fillStyle = grad;
   ctx.fillRect(x, y, w, h);
 
-  // Decorative foil rules top & bottom.
-  ctx.fillStyle = secondary;
-  const ruleInset = w * 0.16;
-  ctx.globalAlpha = 0.9;
-  ctx.fillRect(x + ruleInset, y + h * 0.055, w - ruleInset * 2, Math.max(1.5, h * 0.006));
-  ctx.fillRect(x + ruleInset, y + h * 0.075, w - ruleInset * 2, Math.max(1, h * 0.003));
-  ctx.fillRect(x + ruleInset, y + h * 0.925, w - ruleInset * 2, Math.max(1.5, h * 0.006));
-  ctx.fillRect(x + ruleInset, y + h * 0.905, w - ruleInset * 2, Math.max(1, h * 0.003));
-  ctx.globalAlpha = 1;
-
-  // Rotated typography: title + author, reading top→bottom.
-  ctx.translate(x + w / 2, y + h * 0.11);
-  ctx.rotate(Math.PI / 2);
-  ctx.textBaseline = 'middle';
-  ctx.textAlign = 'left';
-  ctx.fillStyle = textColor;
-  ctx.shadowColor = 'rgba(0,0,0,0.45)';
-  ctx.shadowBlur = 2;
-  ctx.shadowOffsetX = 1;
-  ctx.shadowOffsetY = 1;
-
+  // Title: bold serif, rotated to read top → bottom, centred in its panel.
   const title = book.title || book.sortTitle || 'Untitled';
-  const author = lastName(book.authorSort, book.authors);
-  const titleMax = h * 0.56;
-  const authorMax = h * 0.2;
+  const titleTop = y + h * 0.1;
+  const titleLen = bandTop - 6 * k - titleTop;
+  ctx.save();
+  ctx.translate(x + w / 2, titleTop + titleLen / 2);
+  ctx.rotate(Math.PI / 2);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = titleInk;
+  const shown = setFittedFont(ctx, title, titleLen, '700', Math.round(30 * k), Math.round(22 * k), SERIF);
+  ctx.fillText(shown, 0, k);
+  ctx.restore();
 
-  ctx.font = titleFont;
-  ctx.fillText(fitText(ctx, title, titleMax), 0, 0);
+  // Author: horizontal small caps in the contrasting band.
+  const author = lastName(book.authorSort, book.authors).toUpperCase();
   if (author) {
-    ctx.font = authorFont;
-    ctx.globalAlpha = 0.92;
-    ctx.fillText(fitText(ctx, author, authorMax), h * 0.62, 0);
-    ctx.globalAlpha = 1;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = inkOn(secondary);
+    const shownAuthor = setFittedFont(ctx, author, w * 0.86, '700', Math.round(13 * k), Math.round(9 * k), SERIF);
+    ctx.fillText(shownAuthor, x + w / 2, bandTop + (y + h - bandTop) / 2 - 1 * k);
   }
   ctx.restore();
 }
@@ -130,32 +178,36 @@ function drawSpineTile(
 /** Generate the typographic spine atlas for one batch (≤256 books). */
 export function createSpineAtlas(books: BookSummary[]): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
-  canvas.width = SPINE_COLS * SPINE_TILE_W;
-  canvas.height = SPINE_ROWS * SPINE_TILE_H;
+  canvas.width = ATLAS_W;
+  canvas.height = ATLAS_H;
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Canvas2D unavailable');
   ctx.fillStyle = '#241a10';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
+  const iw = SPINE_TILE_W - GUTTER * 2;
+  const ih = SPINE_TILE_H - GUTTER * 2;
   books.forEach((book, slot) => {
     if (slot >= SPINE_BATCH) return;
-    const col = slot % SPINE_COLS;
-    const row = Math.floor(slot / SPINE_COLS);
-    drawSpineTile(
-      ctx,
-      book,
-      col * SPINE_TILE_W,
-      row * SPINE_TILE_H,
-      SPINE_TILE_W,
-      SPINE_TILE_H,
-      '600 24px Georgia, "Times New Roman", serif',
-      'italic 17px Georgia, "Times New Roman", serif',
-    );
+    const cx = (slot % SPINE_COLS) * SPINE_TILE_W;
+    const cy = Math.floor(slot / SPINE_COLS) * SPINE_TILE_H;
+    const x = cx + GUTTER;
+    const y = cy + GUTTER;
+    drawSpineTile(ctx, book, x, y, iw, ih, iw / 60);
+
+    // Bleed gutter: replicate the outermost pixel rows/columns.
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(canvas, x, y, 1, ih, cx, y, GUTTER, ih);
+    ctx.drawImage(canvas, x + iw - 1, y, 1, ih, x + iw, y, GUTTER, ih);
+    ctx.drawImage(canvas, cx, y, SPINE_TILE_W, 1, cx, cy, SPINE_TILE_W, GUTTER);
+    ctx.drawImage(canvas, cx, y + ih - 1, SPINE_TILE_W, 1, cx, y + ih, SPINE_TILE_W, GUTTER);
+    ctx.restore();
   });
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 8;
+  tex.anisotropy = MAX_ANISOTROPY;
   tex.wrapS = THREE.ClampToEdgeWrapping;
   tex.wrapT = THREE.ClampToEdgeWrapping;
   return tex;
@@ -168,19 +220,10 @@ export function createHeroSpineTexture(book: BookSummary): THREE.CanvasTexture {
   canvas.height = 1024;
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Canvas2D unavailable');
-  drawSpineTile(
-    ctx,
-    book,
-    0,
-    0,
-    256,
-    1024,
-    '600 88px Georgia, "Times New Roman", serif',
-    'italic 60px Georgia, "Times New Roman", serif',
-  );
+  drawSpineTile(ctx, book, 0, 0, 256, 1024, 256 / 60);
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 8;
+  tex.anisotropy = MAX_ANISOTROPY;
   return tex;
 }
 
@@ -239,6 +282,6 @@ export function createHeroBackTexture(book: BookSummary): THREE.CanvasTexture {
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 8;
+  tex.anisotropy = MAX_ANISOTROPY;
   return tex;
 }
