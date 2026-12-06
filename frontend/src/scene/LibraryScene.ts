@@ -140,6 +140,7 @@ export class LibraryScene {
       textures.forEach((t, i) => texMap.set(i, t));
 
       this.bookRenderer = new BookRenderer(this.scene, payload, texMap);
+      this.bookRenderer.setLightingMood(this.lightingMode);
       this.bookRenderer.setPlacements(result.placements, false);
       this.bookRenderer.setHighlight(this.highlighted);
       this.architecture = new Architecture(
@@ -174,6 +175,7 @@ export class LibraryScene {
     if (this.disposed) return;
     this.lightingMode = lighting;
     this.architecture?.setMood(lighting);
+    this.bookRenderer?.setLightingMood(lighting);
   }
 
   setHighlightedBookIds(ids: Set<number> | null): void {

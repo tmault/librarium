@@ -98,6 +98,14 @@ export interface LibraryPayload {
   books: BookSummary[];
 }
 
+export interface SectionFootprint {
+  x: number;
+  z: number;
+  w: number;
+  d: number;
+  rotY: number;
+}
+
 export interface SceneSectionInfo {
   id: string;
   name: string;
@@ -105,6 +113,7 @@ export interface SceneSectionInfo {
   accent: string;
   center: { x: number; z: number };
   bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
+  footprints?: SectionFootprint[];
 }
 
 export interface MinimapBookDot {

@@ -45,6 +45,7 @@ export interface TableSpec {
   tierRise: number;
 }
 
+/** Single-faced sign spec: front face points along +Z after applying rotY. */
 export interface SignSpec {
   sectionId: string;
   name: string;
@@ -64,12 +65,20 @@ export interface LampSpec {
   kind: 'pendant' | 'banker';
 }
 
+export interface BookendSpec {
+  x: number;
+  y: number;
+  z: number;
+  rotY: number;
+}
+
 export interface ArchitectureSpec {
   layout: LayoutMode;
   bays: BaySpec[];
   tables: TableSpec[];
   signs: SignSpec[];
   lamps: LampSpec[];
+  bookends: BookendSpec[];
   rotundaRings: number[];
   centerRadius: number;
 }
@@ -714,12 +723,13 @@ function layouts(
   lamps: LampSpec[],
   rotundaRings: number[],
   centerRadius: number,
+  bookends: BookendSpec[] = [],
 ): LayoutResult {
   return {
     placements,
     sections,
     worldBounds: { minX: -1, maxX: 1, minZ: -1, maxZ: 1 },
-    architecture: { layout, bays, tables, signs, lamps, rotundaRings, centerRadius },
+    architecture: { layout, bays, tables, signs, lamps, bookends, rotundaRings, centerRadius },
   };
 }
 

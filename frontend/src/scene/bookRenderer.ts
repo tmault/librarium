@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { BookSummary, LibraryPayload } from '../types/library';
+import type { BookSummary, LibraryPayload, LightingMode } from '../types/library';
 import type { BookPlacement } from './layoutEngine';
 import { createSpineAtlas, spineTileUv, SPINE_BATCH } from './spineAtlas';
 
@@ -373,6 +373,10 @@ export class BookRenderer {
         this.activeStates.add(rec.book.id);
       }
     }
+  }
+
+  setLightingMood(_mode: LightingMode): void {
+    // Wired to uCoverLift uniform in Group C.
   }
 
   getRecord(bookId: number): BookRecord | undefined {
