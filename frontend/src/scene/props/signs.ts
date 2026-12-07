@@ -148,14 +148,14 @@ export interface SignBuildResult {
  * adapts to what supports the sign: posts onto a bay cornice below it,
  * brackets back to a bay behind it, or free-standing floor stanchions.
  */
-export function buildSigns(parts: Parts, signs: SignSpec[], bays: BaySpec[], layout: LayoutMode): SignBuildResult {
+export function buildSigns(parts: Parts, signs: SignSpec[], bays: BaySpec[], _layout: LayoutMode): SignBuildResult {
   const atlas = buildSignAtlas(signs);
   const proxyGeometry = new THREE.BoxGeometry(1, FRAME_H, 0.1);
   const proxyMaterial = new THREE.MeshBasicMaterial({ visible: false });
   const proxies: THREE.Mesh[] = [];
-  // A sign backed by another plaque (one per bay face) or facing into the
-  // rotunda gets a finished dark-wood back; a lone free-standing sign is
-  // lettered on both sides.
+  // A sign backed by another plaque (one per bay face) gets a finished
+  // dark-wood back; every other sign — free-standing, or on a rotunda bay
+  // whose back faces the outer walkway — is gilt-lettered on both sides.
   const hasPartner = (a: SignSpec) =>
     signs.some(
       (b) => b !== a && Math.hypot(b.x - a.x, b.z - a.z) < 1.2 && Math.cos(b.rotY - a.rotY) < -0.9,
@@ -172,7 +172,7 @@ export function buildSigns(parts: Parts, signs: SignSpec[], bays: BaySpec[], lay
     remapUV(front, u0, v0, u1, v1);
     front.translate(0, 0, 0.032);
     const faces = [front];
-    if (layout !== 'rotunda' && !hasPartner(sign)) {
+    if (!hasPartner(sign)) {
       const back = new THREE.PlaneGeometry(w, PLAQUE_H);
       remapUV(back, u0, v0, u1, v1);
       back.rotateY(Math.PI);

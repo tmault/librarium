@@ -8,6 +8,7 @@ import type {
   SectionFootprint,
 } from '../types/library';
 import { mulberry32 } from './materials';
+import { CEILING_Y_HALL, CEILING_Y_ROTUNDA } from './sceneConstants';
 
 /**
  * Pure layout math: grouping modes → ordered sections, and three spatial
@@ -82,6 +83,35 @@ export interface BookendSpec {
   rotY: number;
 }
 
+/**
+ * A free run of shelf / table-tier surface not used by real books, to be
+ * dressed with non-interactive ambient volumes and curios (shelfDressing.ts).
+ * Slot-local frame (apply rotY about +Y): +X runs along the shelf (reader's
+ * right), +Z points out toward the reader, +Y up. The origin is the centre of
+ * the run, on the surface (y), at the spine line: dressing occupies local
+ * x ∈ [−length/2, length/2], z ∈ [−depth, 0], y ∈ [0, clearance].
+ */
+export interface DressingSlot {
+  x: number;
+  y: number;
+  z: number;
+  rotY: number;
+  length: number;
+  depth: number;
+  clearance: number;
+  /** 'shelf' = bookcase shelf (upright runs); 'table' = bookstore tier (flat stacks). */
+  surface: 'shelf' | 'table';
+  /** Which ends abut real books / a bookend: −1 left, 1 right, 0 neither, 2 both. */
+  abuts: -1 | 0 | 1 | 2;
+  /** True when no real books share this shelf (a fully dressed shelf). */
+  whole: boolean;
+  seed: number;
+}
+
+export interface DressingSpec {
+  slots: DressingSlot[];
+}
+
 export interface ArchitectureSpec {
   layout: LayoutMode;
   bays: BaySpec[];
@@ -91,6 +121,8 @@ export interface ArchitectureSpec {
   bookends: BookendSpec[];
   rotundaRings: number[];
   centerRadius: number;
+  /** Ambient shelf dressing (optional; absent = bare shelves). */
+  dressing?: DressingSpec;
 }
 
 export interface WorldBounds {
@@ -365,10 +397,27 @@ const SPINE_INSET = 0.045;
 /** Books float this far above the shelf board (clears a ≤3 mm bookend tongue). */
 const SEAT = 0.004;
 const BOOKEND_CLEAR = 0.002;
+/** Bookend outer extent beyond its inner face (plate + rolled edge + boss) plus air. */
+const BOOKEND_FOOT = 0.016;
+/** Gap a row needs on each side before it gets bookends (and dressing beside it). */
+const BOOKEND_SLACK = 0.03;
+/** Small sections keep at least this many books per row instead of one per shelf. */
+const MIN_PER_ROW = 5;
+/** Inner span between a bay's end posts available to dressing. */
+const DRESS_SPAN = BAY_W - 0.21;
+/** Dressing depth from the spine line back toward the bay's centre panel. */
+const DRESS_DEPTH = 0.235;
+/** Vertical clearance above each shelf board (top cubby is shallower). */
+const shelfClearance = (s: number) => (s < SHELVES - 1 ? 0.44 - 0.035 : BAY_H - 0.14 - shelfY(s)) - 0.012;
 const LEAN_ANGLE = THREE.MathUtils.degToRad(9);
 const LEAN_GAP = 0.006;
 const STACK_GAP = 0.014;
 const JITTER = 0.024;
+
+/** Pendant shade-rim heights, kept near the ceiling so they clear the views. */
+const PENDANT_Y_HALL = CEILING_Y_HALL - 1.7;
+const PENDANT_Y_ROTUNDA = CEILING_Y_ROTUNDA - 4.0;
+const PENDANT_Y_ROTUNDA_CENTRE = CEILING_Y_ROTUNDA - 3.0;
 
 const TILT = THREE.MathUtils.degToRad(18);
 const TABLE_W = 3.4;
@@ -381,6 +430,7 @@ const TIER_PITCH = 0.04;
 
 const Y_AXIS = new THREE.Vector3(0, 1, 0);
 const X_AXIS = new THREE.Vector3(1, 0, 0);
+const Z_AXIS = new THREE.Vector3(0, 0, 1);
 
 function makePlacement(
   book: BookSummary,
@@ -489,12 +539,17 @@ function partitionRows(items: ShelfItem[], rows: number): ShelfItem[][] {
   return out.filter((r) => r.length > 0);
 }
 
-/** Balanced plan: rows-per-face for one section. Never over-allocates faces. */
+/**
+ * Balanced plan: rows-per-face for one section. Never over-allocates faces.
+ * Books spread over every shelf of their face(s) (≥ MIN_PER_ROW per row), so a
+ * small section reads as a short run on each shelf rather than two rows on a
+ * bare bay; the slack either side is dressed with ambient volumes.
+ */
 function planSection(books: BookSummary[]): ShelfItem[][][] {
   const items = books.map(shelfItem);
   const total = items.reduce((n, it) => n + it.ext + BOOK_GAP, 0);
   let faces = Math.max(1, Math.ceil(total / (USABLE * SHELVES * UNDERFILL)));
-  let rows = clamp(Math.ceil(items.length / 22), Math.ceil(total / (USABLE * 0.92)), SHELVES * faces);
+  let rows = clamp(Math.floor(items.length / MIN_PER_ROW), Math.ceil(total / (USABLE * 0.92)), SHELVES * faces);
   rows = Math.max(1, Math.min(rows, items.length));
   for (let guard = 0; guard < 64; guard++) {
     const parts = partitionRows(items, rows);
@@ -517,15 +572,60 @@ function planSection(books: BookSummary[]): ShelfItem[][][] {
 interface ShelfOutput {
   placements: Map<number, BookPlacement>;
   bookends: BookendSpec[];
+  dressing: DressingSlot[];
 }
 
-/** Seat one face's rows onto eye-level-first shelves. */
-function placeFace(face: Face, rows: ShelfItem[][], out: ShelfOutput): void {
+const newShelfOutput = (): ShelfOutput => ({ placements: new Map(), bookends: [], dressing: [] });
+
+/** Slot yaw mapping local +X → along, +Z → out. */
+const slotYaw = (out: THREE.Vector3) => Math.atan2(out.x, out.z);
+
+function pushSlot(
+  out: DressingSlot[],
+  base: { cx: number; cz: number; along: THREE.Vector3; out: THREE.Vector3; y: number; o: number },
+  s0: number,
+  s1: number,
+  rest: Omit<DressingSlot, 'x' | 'y' | 'z' | 'rotY' | 'length'>,
+): void {
+  const length = s1 - s0;
+  if (length < 0.03) return;
+  const sm = (s0 + s1) / 2;
+  out.push({
+    x: base.cx + base.along.x * sm + base.out.x * base.o,
+    y: base.y,
+    z: base.cz + base.along.z * sm + base.out.z * base.o,
+    rotY: slotYaw(base.out),
+    length,
+    ...rest,
+  });
+}
+
+/**
+ * Seat one face's rows onto eye-level-first shelves, then hand every unused
+ * run of shelf (beside each row's bookends, and whole empty shelves) to the
+ * dressing planner.
+ */
+function placeFace(face: Face, rows: ShelfItem[][], out: ShelfOutput, seed: number): void {
   const shelves = SHELF_ORDER.slice(0, rows.length).sort((a, b) => b - a); // read top → bottom
-  rows.forEach((row, i) => placeRow(face, shelves[i], row, out));
+  const used = new Map<number, { s0: number; s1: number }>();
+  rows.forEach((row, i) => used.set(shelves[i], placeRow(face, shelves[i], row, out)));
+  const half = DRESS_SPAN / 2;
+  for (let shelf = 0; shelf < SHELVES; shelf++) {
+    const base = { cx: face.cx, cz: face.cz, along: face.along, out: face.out, y: shelfY(shelf), o: BAY_D / 2 - SPINE_INSET };
+    const common = { depth: DRESS_DEPTH, clearance: shelfClearance(shelf), surface: 'shelf' as const };
+    const ext = used.get(shelf);
+    const sd = (seed * 31 + shelf * 7919) >>> 0;
+    if (!ext) {
+      pushSlot(out.dressing, base, -half, half, { ...common, abuts: 0, whole: true, seed: sd });
+      continue;
+    }
+    pushSlot(out.dressing, base, -half, ext.s0, { ...common, abuts: 1, whole: false, seed: sd + 1 });
+    pushSlot(out.dressing, base, ext.s1, half, { ...common, abuts: -1, whole: false, seed: sd + 2 });
+  }
 }
 
-function placeRow(face: Face, shelf: number, items: ShelfItem[], out: ShelfOutput): void {
+/** Seat one row; returns the occupied along-shelf extent (books + bookends). */
+function placeRow(face: Face, shelf: number, items: ShelfItem[], out: ShelfOutput): { s0: number; s1: number } {
   const shelfTop = shelfY(shelf);
   const qFace = new THREE.Quaternion().setFromAxisAngle(Y_AXIS, face.yaw);
   const oSpine = (w: number) => BAY_D / 2 - SPINE_INSET - w / 2;
@@ -584,7 +684,7 @@ function placeRow(face: Face, shelf: number, items: ShelfItem[], out: ShelfOutpu
     cursor += LEAN_GAP;
     const contact = cursor + leanFoot; // rightmost point (top corner)
     const s = contact - (d.thickness / 2) * Math.cos(LEAN_ANGLE) - (d.height / 2) * Math.sin(LEAN_ANGLE);
-    const y = shelfTop + 0.002 + (d.thickness / 2) * Math.sin(LEAN_ANGLE) + (d.height / 2) * Math.cos(LEAN_ANGLE);
+    const y = shelfTop + SEAT + (d.thickness / 2) * Math.sin(LEAN_ANGLE) + (d.height / 2) * Math.cos(LEAN_ANGLE);
     const q = qFace.clone().multiply(new THREE.Quaternion().setFromAxisAngle(X_AXIS, LEAN_ANGLE));
     out.placements.set(leaner.book.id, makePlacement(leaner.book, faceToWorld(face, s, y, oSpine(d.width)), q, face.out));
     cursor = contact;
@@ -595,7 +695,7 @@ function placeRow(face: Face, shelf: number, items: ShelfItem[], out: ShelfOutpu
     cursor += STACK_GAP;
     const sMid = cursor + stackFoot / 2;
     const qFlat = qFace.clone().multiply(new THREE.Quaternion().setFromAxisAngle(X_AXIS, -Math.PI / 2));
-    let y = shelfTop + 0.002;
+    let y = shelfTop + SEAT;
     for (const it of stack) {
       const { d } = it;
       const pos = faceToWorld(face, sMid, y + d.thickness / 2, oSpine(d.width));
@@ -605,7 +705,10 @@ function placeRow(face: Face, shelf: number, items: ShelfItem[], out: ShelfOutpu
     cursor += stackFoot;
   }
 
-  if (underfilled) {
+  // Any row with real slack gets bookends: they also part the section's books
+  // from the ambient dressing beside them.
+  const bookended = underfilled || total < USABLE - 2 * BOOKEND_SLACK;
+  if (bookended) {
     const oMid = BAY_D / 2 - SPINE_INSET - 0.1;
     const left = faceToWorld(face, sStart - BOOKEND_CLEAR, shelfTop, oMid);
     // Bookend local +X → +along: yaw = atan2(−along.z, along.x).
@@ -617,6 +720,8 @@ function placeRow(face: Face, shelf: number, items: ShelfItem[], out: ShelfOutpu
       out.bookends.push({ x: right.x, y: shelfTop, z: right.z, rotY: yawLeft + Math.PI });
     }
   }
+  const pad = bookended ? BOOKEND_FOOT : 0.008;
+  return { s0: sStart - pad, s1: cursor + pad };
 }
 
 function sectionInfo(group: Group, center: { x: number; z: number }, footprints: SectionFootprint[]): SceneSectionInfo {
@@ -636,7 +741,7 @@ function sectionInfo(group: Group, center: { x: number; z: number }, footprints:
 // ---------------------------------------------------------------------------
 
 function layoutStacks(groups: Group[]): LayoutResult {
-  const out: ShelfOutput = { placements: new Map(), bookends: [] };
+  const out = newShelfOutput();
   const bays: BaySpec[] = [];
   const signs: SignSpec[] = [];
   const lamps: LampSpec[] = [];
@@ -675,7 +780,7 @@ function layoutStacks(groups: Group[]): LayoutResult {
       const c = bayCenter(Math.floor(f / 2));
       const side = f % 2 === 0 ? 1 : -1;
       const face = makeFace(c.x, c.z, new THREE.Vector3(0, 0, side));
-      placeFace(face, rowsOnFace, out);
+      placeFace(face, rowsOnFace, out, f + 1);
       footprints.push({ x: c.x, z: c.z + (side * BAY_D) / 4, w: BAY_W, d: BAY_D / 2, rotY: 0 });
       signs.push({
         sectionId: group.id,
@@ -695,17 +800,22 @@ function layoutStacks(groups: Group[]): LayoutResult {
     sections.push(sectionInfo(group, { x: cx / n, z: cz / n }, footprints));
   });
 
-  // Pendant lamps down every aisle (including the front & back walkways).
+  // Pendants hang high over the aisles (never over bay tops), staggered
+  // between neighbouring aisles and spaced wide so the views down each aisle
+  // stay open; the reading desks' banker lamps add warmth at eye level.
   const halfSpan = ((baysPerRow - 1) * colPitch) / 2 + BAY_W / 2;
+  const n = Math.max(2, Math.round((halfSpan * 2) / 7.5) + 1);
   for (let row = -1; row < rows; row++) {
     const z = row * rowPitch + zOffset + rowPitch / 2;
-    const n = Math.max(2, Math.round((halfSpan * 2) / 4.5) + 1);
-    for (let i = 0; i < n; i++) {
-      lamps.push({ x: -halfSpan + 0.8 + (i / (n - 1)) * (halfSpan * 2 - 1.6), y: 3.9, z, kind: 'pendant' });
+    const stagger = row % 2 === 0 ? 0.5 : 0;
+    const count = stagger ? n - 1 : n;
+    for (let i = 0; i < count; i++) {
+      const t = n > 1 ? (i + stagger) / (n - 1) : 0.5;
+      lamps.push({ x: -halfSpan + 1.0 + t * (halfSpan * 2 - 2.0), y: PENDANT_Y_HALL, z, kind: 'pendant' });
     }
   }
 
-  return finish(layouts('stacks', out.placements, sections, bays, [], signs, lamps, [], 0, out.bookends));
+  return finish(layouts('stacks', out.placements, sections, bays, [], signs, lamps, [], 0, out.bookends, out.dressing));
 }
 
 // ---------------------------------------------------------------------------
@@ -733,6 +843,8 @@ function layoutBookstore(groups: Group[]): LayoutResult {
     return { x: (col - (perRow - 1) / 2) * pitchX, z: row * pitchZ + zOffset };
   };
 
+  const dressing: DressingSlot[] = [];
+  const TIER_SPAN = TABLE_W / 2 - 0.05;
   let tableIndex = 0;
   const tiltQuat = new THREE.Quaternion().setFromAxisAngle(X_AXIS, -TILT);
 
@@ -748,11 +860,13 @@ function layoutBookstore(groups: Group[]): LayoutResult {
         Math.floor(((ti + 1) * group.books.length) / nTables),
       );
       const used = Math.min(TIERS, Math.max(1, Math.ceil(chunk.length / PER_TIER)));
+      const tierRows = new Map<number, number>();
       for (let k = 0; k < used; k++) {
         const tier = TIERS - 1 - k; // back (highest) tier first
         const tierBooks = chunk.slice(Math.floor((k * chunk.length) / used), Math.floor(((k + 1) * chunk.length) / used));
         const widths = tierBooks.map((b) => bookDimensions(b).width);
         const rowW = widths.reduce((n, w) => n + w, 0) + TIER_PITCH * Math.max(0, tierBooks.length - 1);
+        tierRows.set(tier, rowW);
         let x = c.x - rowW / 2;
         const surfaceY = TABLE_BASE_Y + tier * TIER_RISE;
         const zLocal = TABLE_D / 2 - 0.3 - tier * 0.42;
@@ -770,6 +884,20 @@ function layoutBookstore(groups: Group[]): LayoutResult {
           placements.set(book.id, makePlacement(book, pos, q, outward));
           x += widths[i] + TIER_PITCH;
         });
+      }
+      // Flat stacks of house stock either side of each tier's facing row.
+      for (let tier = 0; tier < TIERS; tier++) {
+        const zLocal = TABLE_D / 2 - 0.3 - tier * 0.42;
+        const base = { cx: c.x, cz: c.z, along: X_AXIS, out: Z_AXIS, y: TABLE_BASE_Y + tier * TIER_RISE, o: zLocal + 0.1 };
+        const common = { depth: 0.28, clearance: 0.22, surface: 'table' as const };
+        const sd = (tableIndex * 131 + ti * 17 + tier * 7 + 5) >>> 0;
+        const rowW = tierRows.get(tier);
+        if (rowW == null) {
+          pushSlot(dressing, base, -TIER_SPAN, TIER_SPAN, { ...common, abuts: 0, whole: true, seed: sd });
+        } else {
+          pushSlot(dressing, base, -TIER_SPAN, -rowW / 2 - 0.05, { ...common, abuts: 1, whole: false, seed: sd + 1 });
+          pushSlot(dressing, base, rowW / 2 + 0.05, TIER_SPAN, { ...common, abuts: -1, whole: false, seed: sd + 2 });
+        }
       }
       tables.push({
         x: c.x, z: c.z, rotY: 0, width: TABLE_W, depth: TABLE_D,
@@ -789,15 +917,18 @@ function layoutBookstore(groups: Group[]): LayoutResult {
     sections.push(sectionInfo(group, { x: cx, z: cz }, footprints));
   }
 
-  for (let row = 0; row < rows; row++) {
+  // High pendants over the cross-aisles between table rows, at the gaps
+  // between table columns (never over a table), alternating per aisle.
+  for (let row = -1; row < rows; row++) {
     const z = row * pitchZ + zOffset + pitchZ / 2;
-    for (let x = -8; x <= 8; x += 5.5) lamps.push({ x, y: 3.6, z, kind: 'pendant' });
+    const xs = row % 2 === 0 ? [-1.5, 0.5] : [-0.5, 1.5];
+    for (const k of xs) lamps.push({ x: k * pitchX, y: PENDANT_Y_HALL, z, kind: 'pendant' });
   }
   // A couple of banker lamps on the front corners for bookshop warmth.
   lamps.push({ x: -(perRow * pitchX) / 2 - 1, y: 0.95, z: zOffset - 2.2, kind: 'banker' });
   lamps.push({ x: (perRow * pitchX) / 2 + 1, y: 0.95, z: zOffset - 2.2, kind: 'banker' });
 
-  return finish(layouts('bookstore', placements, sections, [], tables, signs, lamps, [], 0));
+  return finish(layouts('bookstore', placements, sections, [], tables, signs, lamps, [], 0, [], dressing));
 }
 
 // ---------------------------------------------------------------------------
@@ -805,7 +936,7 @@ function layoutBookstore(groups: Group[]): LayoutResult {
 // ---------------------------------------------------------------------------
 
 function layoutRotunda(groups: Group[]): LayoutResult {
-  const out: ShelfOutput = { placements: new Map(), bookends: [] };
+  const out = newShelfOutput();
   const bays: BaySpec[] = [];
   const signs: SignSpec[] = [];
   const lamps: LampSpec[] = [];
@@ -829,41 +960,52 @@ function layoutRotunda(groups: Group[]): LayoutResult {
   groups.forEach((group, gi) => {
     const footprints: SectionFootprint[] = [];
     const aStart = a;
+    const bayAngles: number[] = [];
     for (const rowsOnFace of plans[gi]) {
       const ac = a + step / 2;
       const bx = r * Math.cos(ac);
       const bz = r * Math.sin(ac);
       const rotY = -Math.PI / 2 - ac; // bay front (+Z) faces the centre
+      bayAngles.push(ac);
       bays.push({ x: bx, z: bz, rotY, width: BAY_W, height: BAY_H, depth: BAY_D, shelves: SHELVES, doubleSided: false });
       // Book rotY resolves to −ac: local −X (spine) → (−cos ac, 0, −sin ac) = inward,
       // local +Z (thickness) → (−sin ac, 0, cos ac) = tangent along the shelf.
       const face = makeFace(bx, bz, new THREE.Vector3(-Math.cos(ac), 0, -Math.sin(ac)));
-      placeFace(face, rowsOnFace, out);
+      placeFace(face, rowsOnFace, out, bays.length);
       footprints.push({ x: bx, z: bz, w: BAY_W, d: BAY_D, rotY });
       a += step;
     }
+    // The plaque sits low on the middle bay's cornice, just proud of its face
+    // (post-mounted like the Stacks), instead of floating a metre into the
+    // walkway on brackets where it blocked the view across the rotunda.
     const am = (aStart + a) / 2;
-    const signR = r - 1.0;
-    const sx = signR * Math.cos(am);
-    const sz = signR * Math.sin(am);
+    const mid = bayAngles[Math.floor((bayAngles.length - 1) / 2)];
+    const lim = (BAY_W / 2 - 0.2) / r;
+    const as = clamp(am, mid - lim, mid + lim);
+    const signR = r - BAY_D / 2 - 0.08;
+    const sx = signR * Math.cos(as);
+    const sz = signR * Math.sin(as);
     signs.push({
       sectionId: group.id, name: group.name, count: group.books.length, accent: group.accent,
-      x: sx, y: BAY_H + 0.62, z: sz, rotY: -Math.PI / 2 - am, width: 2.7,
+      x: sx, y: BAY_H + 0.5, z: sz, rotY: -Math.PI / 2 - as, width: 2.7,
     });
-    sections.push(sectionInfo(group, { x: sx, z: sz }, footprints));
+    const cr = r - 1.0;
+    sections.push(sectionInfo(group, { x: cr * Math.cos(am), z: cr * Math.sin(am) }, footprints));
     a += sectionGap;
   });
 
-  // Central reading floor + grand pendant, ring pendants.
-  lamps.push({ x: 0, y: 4.6, z: 0, kind: 'pendant' });
+  // Central chandelier high under the oculus, a banker on the reading floor,
+  // and a sparse ring of pendants lifted well above the bay cornices over the
+  // walkway, offset half a step so none hangs straight in front of a sign.
+  lamps.push({ x: 0, y: PENDANT_Y_ROTUNDA_CENTRE, z: 0, kind: 'pendant' });
   lamps.push({ x: 0, y: 0.92, z: 0, kind: 'banker' });
-  const nLamps = Math.max(6, Math.floor(r / 1.8));
+  const nLamps = Math.max(6, Math.floor(r / 2.6));
   for (let i = 0; i < nLamps; i++) {
-    const la = (i / nLamps) * Math.PI * 2;
-    lamps.push({ x: (r - 2.4) * Math.cos(la), y: 3.9, z: (r - 2.4) * Math.sin(la), kind: 'pendant' });
+    const la = ((i + 0.5) / nLamps) * Math.PI * 2;
+    lamps.push({ x: (r - 2.2) * Math.cos(la), y: PENDANT_Y_ROTUNDA, z: (r - 2.2) * Math.sin(la), kind: 'pendant' });
   }
 
-  return finish(layouts('rotunda', out.placements, sections, bays, [], signs, lamps, [r], Math.min(6.5, r - 1.2), out.bookends));
+  return finish(layouts('rotunda', out.placements, sections, bays, [], signs, lamps, [r], Math.min(6.5, r - 1.2), out.bookends, out.dressing));
 }
 
 // ---------------------------------------------------------------------------
@@ -879,12 +1021,13 @@ function layouts(
   rotundaRings: number[],
   centerRadius: number,
   bookends: BookendSpec[] = [],
+  dressing: DressingSlot[] = [],
 ): LayoutResult {
   return {
     placements,
     sections,
     worldBounds: { minX: -1, maxX: 1, minZ: -1, maxZ: 1 },
-    architecture: { layout, bays, tables, signs, lamps, bookends, rotundaRings, centerRadius },
+    architecture: { layout, bays, tables, signs, lamps, bookends, rotundaRings, centerRadius, dressing: { slots: dressing } },
   };
 }
 

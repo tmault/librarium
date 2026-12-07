@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import type { LightingMode } from '../types/library';
 import type { WorldBounds } from './layoutEngine';
+import { QUALITY_SETTINGS, getQualityTier, type QualityTier } from './fx/quality';
+import { getMoodEnvironments } from './materials';
 import { CEILING_Y_ROTUNDA, ROOM_MARGIN, SUN_DIR } from './sceneConstants';
 
 export interface MoodParams {
@@ -23,39 +25,42 @@ export interface MoodParams {
 }
 
 /**
- * Warm-against-cool moods. Evening: cool moonlit fill (hemi/dir) against hot
- * tungsten lamp pools for a > 3:1 key/fill split. Daylight: warm raking sun
- * against a crisp sky fill with a wood-coloured ground bounce.
+ * Warm-against-cool moods.
+ * Evening: a genuinely dark room — cool blue-black ambient and fog, a
+ * moonlit key through the windows (directional, shadowed) and tungsten lamp
+ * pools as the only warm light, for a > 4:1 key/fill split with true darks.
+ * Daylight: warm raking sun against a crisp neutral-cool sky fill with a
+ * subdued timber ground bounce (so the hall doesn't go honey-orange).
  */
 export const MOODS: Record<LightingMode, MoodParams> = {
   evening: {
     mix: 0,
-    bg: new THREE.Color('#0d0a07'),
-    fogDensity: 0.02,
-    hemiSky: new THREE.Color('#2a3242'),
-    hemiGround: new THREE.Color('#1a120b'),
-    hemiInt: 0.22,
-    dirColor: new THREE.Color('#9fb4d9'),
-    dirInt: 0.38,
-    pointInt: 22,
-    exposure: 1.0,
-    envInt: 0.18,
+    bg: new THREE.Color('#06080c'),
+    fogDensity: 0.026,
+    hemiSky: new THREE.Color('#2c4068'),
+    hemiGround: new THREE.Color('#0b0806'),
+    hemiInt: 0.42,
+    dirColor: new THREE.Color('#7fa4e6'),
+    dirInt: 1.1,
+    pointInt: 52,
+    exposure: 1.1,
+    envInt: 0.11,
     dustOpacity: 0.5,
-    poolOpacity: 0.28,
-    bulbEmissive: 3.2,
+    poolOpacity: 0.24,
+    bulbEmissive: 2.8,
   },
   daylight: {
     mix: 1,
-    bg: new THREE.Color('#e6ddd0'),
+    bg: new THREE.Color('#dfe0de'),
     fogDensity: 0.0042,
-    hemiSky: new THREE.Color('#dfe8f5'),
-    hemiGround: new THREE.Color('#8a7560'),
-    hemiInt: 0.55,
-    dirColor: new THREE.Color('#fff1dc'),
-    dirInt: 3.2,
+    hemiSky: new THREE.Color('#dde8f7'),
+    hemiGround: new THREE.Color('#5f5244'),
+    hemiInt: 0.6,
+    dirColor: new THREE.Color('#ffefd6'),
+    dirInt: 3.4,
     pointInt: 0,
-    exposure: 0.96,
-    envInt: 0.52,
+    exposure: 1.04,
+    envInt: 0.74,
     dustOpacity: 0.08,
     poolOpacity: 0.0,
     bulbEmissive: 0.25,
@@ -81,13 +86,14 @@ export function cloneMood(m: MoodParams): MoodParams {
 
 /** Number of real point lights kept alive permanently (fixed → no shader recompiles). */
 const POOL_SIZE = 8;
-const LAMP_COLOR = '#ffb45e';
-const LAMP_DISTANCE = 12;
+/** ~2700 K tungsten: warm but not saturated orange, so covers under lamps still read true. */
+const LAMP_COLOR = '#ffc07e';
+const LAMP_DISTANCE = 22;
 const LAMP_DROP = 0.15;
 const REASSIGN_INTERVAL = 0.25;
 const REASSIGN_MOVE = 1.5;
 const FADE_TIME = 0.15;
-const HERO_INTENSITY = 2.2;
+const HERO_INTENSITY = 1.2;
 const SUN_DISTANCE = 38;
 
 interface PoolSlot {
@@ -116,6 +122,8 @@ export class LightingRig {
   private hasFocus = false;
   private lastAssignFocus = new THREE.Vector3(Infinity, Infinity, Infinity);
   private assignTimer = REASSIGN_INTERVAL;
+
+  private shadowSpan = 0;
 
   private heroCur = 0;
   private heroTarget = 0;
@@ -146,10 +154,8 @@ export class LightingRig {
     this.dir.position.copy(center).addScaledVector(SUN_DIR, SUN_DISTANCE);
     this.dir.target.position.copy(center);
     this.fitShadowCamera(minX, maxX, minZ, maxZ, center);
-    const span = Math.max(maxX - minX, maxZ - minZ);
-    const maxTex = renderer.capabilities.maxTextureSize || 2048;
-    const mapSize = Math.min(span > 40 ? 4096 : 2048, maxTex);
-    this.dir.shadow.mapSize.set(mapSize, mapSize);
+    this.shadowSpan = Math.max(maxX - minX, maxZ - minZ);
+    this.applyShadowMapSize(getQualityTier());
     this.dir.shadow.bias = -0.0003;
     this.dir.shadow.normalBias = 0.02;
     scene.add(this.dir);
@@ -183,6 +189,24 @@ export class LightingRig {
   setMood(mode: LightingMode): void {
     this.target = MOODS[mode];
     this.settling = true;
+  }
+
+  /** Resize the sun/moon shadow map for a quality tier (re-allocated on the next shadow render). */
+  setQuality(tier: QualityTier): void {
+    if (this.applyShadowMapSize(tier)) this.renderer.shadowMap.needsUpdate = true;
+  }
+
+  private applyShadowMapSize(tier: QualityTier): boolean {
+    const maxTex = this.renderer.capabilities.maxTextureSize || 2048;
+    const wanted = this.shadowSpan > 40 ? 4096 : 2048;
+    const size = Math.min(wanted, QUALITY_SETTINGS[tier].shadowMapSize, maxTex);
+    if (this.dir.shadow.mapSize.x === size) return false;
+    this.dir.shadow.mapSize.set(size, size);
+    if (this.dir.shadow.map) {
+      this.dir.shadow.map.dispose();
+      this.dir.shadow.map = null;
+    }
+    return true;
   }
 
   /** Point the dynamic lamp pool at whatever the user is exploring. */
@@ -284,7 +308,8 @@ export class LightingRig {
   }
   /** Clerestory window glow intensity for architectureBuilder. */
   get windowGlow(): number {
-    return THREE.MathUtils.lerp(0.15, 2.2, this.daylightMix);
+    // Evening glass keeps a faint moonlit glow (cool counterpoint to the tungsten pools).
+    return THREE.MathUtils.lerp(0.9, 2.2, this.daylightMix);
   }
 
   /** Re-anchor the pool to the POOL_SIZE lamps nearest the focus. */
@@ -373,9 +398,11 @@ export class LightingRig {
 
   private apply(m: MoodParams): void {
     (this.scene.background as THREE.Color).copy(m.bg);
-    const fog = this.scene.fog as THREE.FogExp2;
-    fog.color.copy(m.bg);
-    fog.density = m.fogDensity;
+    const fog = this.scene.fog as THREE.FogExp2 | null;
+    if (fog) {
+      fog.color.copy(m.bg);
+      fog.density = m.fogDensity;
+    }
     this.hemi.color.copy(m.hemiSky);
     this.hemi.groundColor.copy(m.hemiGround);
     this.hemi.intensity = m.hemiInt;
@@ -385,6 +412,12 @@ export class LightingRig {
     this.heroLight.intensity = this.heroCur;
     this.renderer.toneMappingExposure = m.exposure;
     this.scene.environmentIntensity = m.envInt;
+    // Swap the reflection environment with the mood (both are mean-normalised, so only structure changes).
+    const envs = getMoodEnvironments(this.renderer);
+    if (envs && (this.scene.environment === envs.evening || this.scene.environment === envs.daylight)) {
+      const want = m.mix > 0.5 ? envs.daylight : envs.evening;
+      if (this.scene.environment !== want) this.scene.environment = want;
+    }
   }
 
   dispose(): void {

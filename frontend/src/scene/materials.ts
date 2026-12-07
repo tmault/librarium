@@ -180,9 +180,9 @@ export function makeParquetMaps(): SurfaceMaps {
   const col = canvas2d(size);
   const rough = canvas2d(size);
   const bump = canvas2d(size);
-  const base = { r: 0x6e, g: 0x50, b: 0x34 };
+  const base = { r: 0x5e, g: 0x42, b: 0x2c };
   // Background never shows (tiling is gap-free) but match the base tone just in case.
-  col.ctx.fillStyle = '#6e5034';
+  col.ctx.fillStyle = '#5e422c';
   col.ctx.fillRect(0, 0, size, size);
   rough.ctx.fillStyle = gray(0.38);
   rough.ctx.fillRect(0, 0, size, size);
@@ -408,9 +408,13 @@ export function makePaperTexture(): THREE.CanvasTexture {
 }
 
 export interface MaterialSet {
+  /** Bookcase carcasses: deep red-brown mahogany/walnut under a satin varnish (clearcoat). */
   walnut: THREE.MeshStandardMaterial;
+  /** Trim, tables, ladders: pale satinwood / golden oak for value contrast against the carcasses. */
   oak: THREE.MeshStandardMaterial;
+  /** Ebonised timber for plinths, envelope panelling and crevices: near-black. */
   darkWood: THREE.MeshStandardMaterial;
+  /** Polished brass: fully metallic, low roughness, reflects the window/lamp environment. */
   brass: THREE.MeshStandardMaterial;
   floor: THREE.MeshStandardMaterial;
   wall: THREE.MeshStandardMaterial;
@@ -424,37 +428,69 @@ export interface MaterialSet {
 /**
  * Build the shared architectural material set (walnut cases, oak tables, brass, floor…).
  * Pass the renderer so every texture gets the GPU's maximum anisotropy.
+ *
+ * Value structure (the cure for "everything is one honey-orange band"):
+ * near-black ebonised plinths → deep mahogany carcasses → mid parquet →
+ * pale satinwood trim → cream stone walls, with polished brass and bottle-green
+ * enamel as accents. Varnished woods get a cheap clearcoat lobe so they pick up
+ * crisp window / lamp reflections from the PMREM environment instead of a
+ * uniform orange sheen.
  */
 export function createMaterials(renderer?: THREE.WebGLRenderer): MaterialSet {
-  const walnutMaps = makeWoodMaps({ base: '#4a3120', dark: '#2b1a0e', light: '#6b4a2e', seed: 11 });
-  const oakMaps = makeWoodMaps({ base: '#8a6844', dark: '#5c4126', light: '#a8845c', seed: 23 });
-  const darkMaps = makeWoodMaps({ base: '#2c1e12', dark: '#170e07', light: '#463020', seed: 35 });
+  const walnutMaps = makeWoodMaps({ base: '#43271a', dark: '#1a0b06', light: '#6a412b', seed: 11 });
+  const oakMaps = makeWoodMaps({ base: '#8c6c4a', dark: '#57402a', light: '#ae8d64', seed: 23 });
+  const darkMaps = makeWoodMaps({ base: '#1c120c', dark: '#0a0604', light: '#2e1f15', seed: 35 });
   const parquet = makeParquetMaps();
-  const plaster = makePlasterTexture('#b8a88e');
+  const plaster = makePlasterTexture('#cdc4b4');
   const paper = makePaperTexture();
 
-  const walnut = new THREE.MeshStandardMaterial({
-    ...walnutMaps, bumpScale: 0.005, roughness: 0.62, metalness: 0.04,
+  const walnut = new THREE.MeshPhysicalMaterial({
+    ...walnutMaps,
+    bumpScale: 0.005,
+    roughness: 0.58,
+    metalness: 0.0,
+    clearcoat: 0.55,
+    clearcoatRoughness: 0.3,
   });
-  const oak = new THREE.MeshStandardMaterial({
-    ...oakMaps, bumpScale: 0.005, roughness: 0.52, metalness: 0.03,
+  const oak = new THREE.MeshPhysicalMaterial({
+    ...oakMaps,
+    bumpScale: 0.005,
+    roughness: 0.5,
+    metalness: 0.0,
+    clearcoat: 0.45,
+    clearcoatRoughness: 0.22,
   });
-  const darkWood = new THREE.MeshStandardMaterial({
-    ...darkMaps, bumpScale: 0.004, roughness: 0.7, metalness: 0.02,
+  const darkWood = new THREE.MeshPhysicalMaterial({
+    ...darkMaps,
+    bumpScale: 0.004,
+    roughness: 0.62,
+    metalness: 0.0,
+    clearcoat: 0.3,
+    clearcoatRoughness: 0.35,
   });
-  const brass = new THREE.MeshStandardMaterial({ color: '#b08d4f', roughness: 0.3, metalness: 0.9 });
-  const floor = new THREE.MeshStandardMaterial({
+  const brass = new THREE.MeshStandardMaterial({ color: '#d9b46c', roughness: 0.2, metalness: 1.0 });
+  const floor = new THREE.MeshPhysicalMaterial({
     map: parquet.map,
     roughnessMap: parquet.roughnessMap,
     bumpMap: parquet.bumpMap,
     bumpScale: 0.008,
     roughness: 1.0, // absolute values live in the roughness map (0.30–0.44 wood, 0.85 seams)
     metalness: 0.0,
+    clearcoat: 0.3,
+    clearcoatRoughness: 0.16,
   });
   patchParquetFloor(floor);
-  const wall = new THREE.MeshStandardMaterial({ map: plaster, roughness: 0.9, metalness: 0.0, side: THREE.BackSide });
+  const wall = new THREE.MeshStandardMaterial({ map: plaster, roughness: 0.88, metalness: 0.0, side: THREE.BackSide });
   const paperMat = new THREE.MeshStandardMaterial({ map: paper, roughness: 0.85, metalness: 0.0 });
-  const lampShade = new THREE.MeshStandardMaterial({ color: '#8a6d3b', roughness: 0.38, metalness: 0.78, side: THREE.DoubleSide });
+  // Classic library pendant: bottle-green enamel shade (deep green accent, not more brass).
+  const lampShade = new THREE.MeshPhysicalMaterial({
+    color: '#1b3a2a',
+    roughness: 0.34,
+    metalness: 0.15,
+    clearcoat: 0.8,
+    clearcoatRoughness: 0.12,
+    side: THREE.DoubleSide,
+  });
   const bankerGlass = new THREE.MeshStandardMaterial({
     color: '#1f5c3a',
     roughness: 0.22,
@@ -463,7 +499,7 @@ export function createMaterials(renderer?: THREE.WebGLRenderer): MaterialSet {
     emissiveIntensity: 0.55,
     side: THREE.DoubleSide,
   });
-  const bulb = new THREE.MeshStandardMaterial({ color: '#fff2d0', emissive: '#ffca7a', emissiveIntensity: 2.2 });
+  const bulb = new THREE.MeshStandardMaterial({ color: '#fff4dc', emissive: '#ffd49c', emissiveIntensity: 2.2 });
 
   const all = [walnut, oak, darkWood, brass, floor, wall, paperMat, lampShade, bankerGlass, bulb];
   const textures: THREE.Texture[] = [
@@ -493,67 +529,234 @@ export function createMaterials(renderer?: THREE.WebGLRenderer): MaterialSet {
   };
 }
 
+// ---------------------------------------------------------------------------
+// Procedural HDR reading-room environments (one per mood) for PMREM.
+// ---------------------------------------------------------------------------
+
+export interface MoodEnvironments {
+  evening: THREE.Texture;
+  daylight: THREE.Texture;
+}
+
+const moodEnvCache = new WeakMap<THREE.WebGLRenderer, MoodEnvironments>();
+
+/** The pair built by createEnvironment() for this renderer (null before it ran / after dispose). */
+export function getMoodEnvironments(renderer: THREE.WebGLRenderer): MoodEnvironments | null {
+  return moodEnvCache.get(renderer) ?? null;
+}
+
+type Rgb = [number, number, number];
+
+interface EnvRecipe {
+  ceiling: Rgb;
+  ceilingTop: Rgb;
+  /** Upper wall / gallery band (cream stone). */
+  stone: Rgb;
+  /** Book-lined lower walls (dark carcasses with dim coloured spines). */
+  shelves: Rgb;
+  floor: Rgb;
+  /** Tall arched windows around the horizon. */
+  window: Rgb;
+  windowGlow: Rgb;
+  /** Oculus / skylight at the zenith. */
+  skylight: Rgb;
+  /** Warm pendant-lamp hotspots (two rings). */
+  lamp: Rgb;
+  /** Light pools on the floor beneath the lamps / sun patches. */
+  pool: Rgb;
+}
+
+const ENV_RECIPES: Record<'evening' | 'daylight', EnvRecipe> = {
+  evening: {
+    ceiling: [0.018, 0.02, 0.028],
+    ceilingTop: [0.03, 0.034, 0.05],
+    stone: [0.05, 0.045, 0.04],
+    shelves: [0.022, 0.014, 0.01],
+    floor: [0.035, 0.024, 0.016],
+    window: [0.42, 0.58, 0.95], // moonlit glass — the cool counterpoint in every varnish reflection
+    windowGlow: [0.06, 0.09, 0.16],
+    skylight: [0.25, 0.34, 0.6],
+    lamp: [16, 10.5, 5.6],
+    pool: [0.35, 0.22, 0.11],
+  },
+  daylight: {
+    ceiling: [0.62, 0.6, 0.56],
+    ceilingTop: [0.85, 0.86, 0.88],
+    stone: [0.72, 0.68, 0.6],
+    shelves: [0.11, 0.075, 0.055],
+    floor: [0.24, 0.17, 0.11],
+    window: [5.2, 4.9, 4.4],
+    windowGlow: [0.9, 0.9, 0.95],
+    skylight: [6.5, 6.6, 7.0],
+    lamp: [0.5, 0.42, 0.3],
+    pool: [1.6, 1.3, 0.95],
+  },
+};
+
 /**
- * Neutral architectural environment for PMREM: a cool clerestory skylight
- * band overhead, neutral limestone horizon and a soft warm studio bounce from
- * the timber below — so covers and brass reflect cleanly instead of going
- * muddy orange.
+ * Paint an equirectangular HDR room: shelves below the horizon line, cream
+ * stone above, six tall arched windows, a ring of pendant hotspots and an
+ * oculus overhead. Values are linear radiance (lamps/windows well above 1),
+ * so polished brass and clearcoat varnish reflect real window + lamp structure.
+ */
+function paintRoomEnv(r: EnvRecipe, w: number, h: number, seed: number): Float32Array {
+  const data = new Float32Array(w * h * 4);
+  const rand = mulberry32(seed);
+  // Per-column spine tint variation for the shelf band.
+  const spineTint: Rgb[] = [];
+  const palette: Rgb[] = [[1.5, 0.5, 0.45], [0.5, 1.1, 0.7], [0.55, 0.7, 1.4], [1.3, 1.1, 0.6], [1, 1, 1], [0.8, 0.6, 0.5]];
+  for (let i = 0; i < w; i++) spineTint.push(palette[Math.floor(rand() * palette.length)]);
+  const windows = 6;
+  const lampsA = 8;
+  const lampsB = 5;
+  const smooth = (a: number, b: number, x: number) => {
+    const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
+    return t * t * (3 - 2 * t);
+  };
+  for (let y = 0; y < h; y++) {
+    // Elevation: +90° at top row, −90° at bottom.
+    const el = 90 - ((y + 0.5) / h) * 180;
+    for (let x = 0; x < w; x++) {
+      const az = ((x + 0.5) / w) * 360;
+      let c: Rgb;
+      if (el > 0) {
+        // Stone gallery band → coffered ceiling → zenith.
+        const t = smooth(18, 60, el);
+        const ceil: Rgb = [
+          r.ceiling[0] + (r.ceilingTop[0] - r.ceiling[0]) * smooth(60, 85, el),
+          r.ceiling[1] + (r.ceilingTop[1] - r.ceiling[1]) * smooth(60, 85, el),
+          r.ceiling[2] + (r.ceilingTop[2] - r.ceiling[2]) * smooth(60, 85, el),
+        ];
+        c = [
+          r.stone[0] + (ceil[0] - r.stone[0]) * t,
+          r.stone[1] + (ceil[1] - r.stone[1]) * t,
+          r.stone[2] + (ceil[2] - r.stone[2]) * t,
+        ];
+        // Coffer grid shading.
+        const cof = (Math.abs(((az / 15) % 1) - 0.5) < 0.06 || Math.abs(((el / 8) % 1) - 0.5) < 0.08) && el > 40 ? 0.7 : 1;
+        c = [c[0] * cof, c[1] * cof, c[2] * cof];
+        // Oculus.
+        if (el > 78) {
+          const k = smooth(78, 84, el);
+          c = [c[0] + r.skylight[0] * k, c[1] + r.skylight[1] * k, c[2] + r.skylight[2] * k];
+        }
+        // Tall arched windows from 4° to 42° elevation.
+        for (let i = 0; i < windows; i++) {
+          const ca = (i + 0.5) * (360 / windows) + 12;
+          let da = Math.abs(az - ca);
+          da = Math.min(da, 360 - da);
+          const halfW = 9;
+          const archTop = 34 + Math.sqrt(Math.max(0, 1 - (da / halfW) ** 2)) * 8;
+          const glow = Math.exp(-Math.max(0, da - halfW) / 6) * Math.exp(-Math.max(0, el - archTop) / 6);
+          if (da < halfW && el > 4 && el < archTop) {
+            // Leaded mullions: one vertical, two transoms.
+            const mull = Math.abs(da) < 0.7 || Math.abs(el - 16) < 0.7 || Math.abs(el - 28) < 0.7 ? 0.08 : 1;
+            const grad = 0.75 + 0.25 * smooth(4, 40, el);
+            c = [r.window[0] * mull * grad, r.window[1] * mull * grad, r.window[2] * mull * grad];
+          } else {
+            c = [c[0] + r.windowGlow[0] * glow, c[1] + r.windowGlow[1] * glow, c[2] + r.windowGlow[2] * glow];
+          }
+        }
+        // Pendant lamp hotspots: two rings (near ~50°, far ~22°).
+        for (const [count, elev, size, off] of [[lampsA, 52, 3.2, 0], [lampsB, 24, 2.0, 20]] as const) {
+          for (let i = 0; i < count; i++) {
+            const ca = (i + 0.5) * (360 / count) + off;
+            let da = Math.abs(az - ca);
+            da = Math.min(da, 360 - da);
+            const dd = Math.hypot(da * Math.cos((el * Math.PI) / 180), el - elev);
+            if (dd < size * 4) {
+              const core = Math.exp(-((dd / size) ** 2) * 2.2);
+              c = [c[0] + r.lamp[0] * core, c[1] + r.lamp[1] * core, c[2] + r.lamp[2] * core];
+            }
+          }
+        }
+      } else if (el > -14) {
+        // Book-lined lower walls: dark carcass with dim coloured spines and shelf lines.
+        const shelfLine = Math.abs(((el + 14) / 3.5) % 1 - 0.02) < 0.06 ? 0.45 : 1;
+        const tint = spineTint[x];
+        const spine = 0.55 + 0.45 * ((x * 7919) % 13) / 13;
+        c = [r.shelves[0] * tint[0] * spine * shelfLine, r.shelves[1] * tint[1] * spine * shelfLine, r.shelves[2] * tint[2] * spine * shelfLine];
+        // Lamp spill on the shelves just under each lamp.
+        for (let i = 0; i < lampsA; i++) {
+          const ca = (i + 0.5) * (360 / lampsA);
+          let da = Math.abs(az - ca);
+          da = Math.min(da, 360 - da);
+          const k = Math.exp(-((da / 14) ** 2)) * smooth(-14, 0, el) * 0.35;
+          c = [c[0] + r.pool[0] * k, c[1] + r.pool[1] * k, c[2] + r.pool[2] * k];
+        }
+      } else {
+        // Floor with pools.
+        c = [r.floor[0], r.floor[1], r.floor[2]];
+        for (let i = 0; i < lampsA; i++) {
+          const ca = (i + 0.5) * (360 / lampsA);
+          let da = Math.abs(az - ca);
+          da = Math.min(da, 360 - da);
+          const k = Math.exp(-((da / 10) ** 2) - (((el + 40) / 14) ** 2));
+          c = [c[0] + r.pool[0] * k, c[1] + r.pool[1] * k, c[2] + r.pool[2] * k];
+        }
+      }
+      const o = (y * w + x) * 4;
+      data[o] = c[0];
+      data[o + 1] = c[1];
+      data[o + 2] = c[2];
+      data[o + 3] = 1;
+    }
+  }
+  return data;
+}
+
+function envMean(data: Float32Array): number {
+  let s = 0;
+  const n = data.length / 4;
+  for (let i = 0; i < data.length; i += 4) s += 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2];
+  return s / n;
+}
+
+/**
+ * Build both mood environments (procedural HDR → PMREM) and return the
+ * evening one. The pair is cached per renderer so the lighting rig can swap
+ * `scene.environment` with the mood (see getMoodEnvironments). Both maps are
+ * normalised to the same mean radiance (so the swap mid-crossfade changes
+ * reflection structure / colour, not overall exposure; MoodParams.envInt sets
+ * the absolute level). Disposing the returned texture frees both.
+ *
+ * Why procedural rather than a Poly Haven HDRI: a real interior HDRI bakes one
+ * time of day and someone else's room into every reflection; this one matches
+ * our own architecture (arched windows, pendant rings, oculus) in both moods,
+ * costs ~0 bytes of download and builds in a few ms.
  */
 export function createEnvironment(renderer: THREE.WebGLRenderer): THREE.Texture {
   const w = 512;
   const h = 256;
-  const { canvas, ctx } = canvas2d(w, h);
-  const grad = ctx.createLinearGradient(0, 0, 0, h);
-  grad.addColorStop(0, '#c9d3df');
-  grad.addColorStop(0.28, '#dcdcd8');
-  grad.addColorStop(0.46, '#a39a8f');
-  grad.addColorStop(0.52, '#6f6356');
-  grad.addColorStop(0.7, '#3b322a');
-  grad.addColorStop(1, '#1a1612');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, w, h);
-
-  // Clerestory windows: a ring of tall soft cool-white panes high up.
-  const panes = 10;
-  for (let i = 0; i < panes; i++) {
-    const cx = ((i + 0.5) / panes) * w;
-    const cy = h * 0.2;
-    const pw = 16;
-    const ph = 30;
-    ctx.save();
-    ctx.translate(cx, cy);
-    ctx.scale(1, ph / pw);
-    const glow = ctx.createRadialGradient(0, 0, 0, 0, 0, pw * 1.6);
-    glow.addColorStop(0, 'rgba(236,243,255,0.55)');
-    glow.addColorStop(1, 'rgba(236,243,255,0)');
-    ctx.fillStyle = glow;
-    ctx.fillRect(-pw * 1.6, -pw * 1.6, pw * 3.2, pw * 3.2);
-    ctx.restore();
-    ctx.fillStyle = 'rgba(246,249,255,0.92)';
-    ctx.fillRect(cx - pw / 2, cy - ph / 2, pw, ph);
-  }
-
-  // Soft warm studio bounce panels near the horizon.
-  const rand = mulberry32(5);
-  for (let i = 0; i < 3; i++) {
-    const x = (i + 0.2 + rand() * 0.6) * (w / 3);
-    const y = h * (0.52 + rand() * 0.06);
-    const r = 46 + rand() * 20;
-    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
-    g.addColorStop(0, 'rgba(255,214,168,0.32)');
-    g.addColorStop(1, 'rgba(255,214,168,0)');
-    ctx.fillStyle = g;
-    ctx.fillRect(x - r, y - r, r * 2, r * 2);
-  }
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.mapping = THREE.EquirectangularReflectionMapping;
-  tex.colorSpace = THREE.SRGBColorSpace;
   const pmrem = new THREE.PMREMGenerator(renderer);
-  const rt = pmrem.fromEquirectangular(tex);
-  tex.dispose();
+  const build = (recipe: EnvRecipe, seed: number, norm: number): THREE.WebGLRenderTarget => {
+    const data = paintRoomEnv(recipe, w, h, seed);
+    const scale = norm / Math.max(1e-6, envMean(data));
+    const half = new Uint16Array(data.length);
+    for (let i = 0; i < data.length; i++) half[i] = THREE.DataUtils.toHalfFloat(i % 4 === 3 ? 1 : data[i] * scale);
+    const tex = new THREE.DataTexture(half, w, h, THREE.RGBAFormat, THREE.HalfFloatType);
+    tex.mapping = THREE.EquirectangularReflectionMapping;
+    tex.colorSpace = THREE.LinearSRGBColorSpace;
+    tex.magFilter = THREE.LinearFilter;
+    tex.minFilter = THREE.LinearFilter;
+    tex.needsUpdate = true;
+    const rt = pmrem.fromEquirectangular(tex);
+    tex.dispose();
+    return rt;
+  };
+  const ENV_MEAN = 0.5;
+  const evening = build(ENV_RECIPES.evening, 5, ENV_MEAN);
+  const daylight = build(ENV_RECIPES.daylight, 5, ENV_MEAN);
   pmrem.dispose();
-  return rt.texture;
+  moodEnvCache.set(renderer, { evening: evening.texture, daylight: daylight.texture });
+  const onDispose = () => {
+    evening.texture.removeEventListener('dispose', onDispose);
+    moodEnvCache.delete(renderer);
+    daylight.dispose();
+    evening.dispose();
+  };
+  evening.texture.addEventListener('dispose', onDispose);
+  return evening.texture;
 }
 
 /** Soft radial glow sprite used for lamp light pools & dust motes. */

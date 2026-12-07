@@ -246,7 +246,18 @@ export type PartSlot =
   | 'rug'
   | 'inlay'
   | 'dome'
-  | 'signFace';
+  | 'signFace'
+  // Grand architecture (dome, vault, galleries, columns, busts).
+  | 'marble'
+  | 'gilt'
+  | 'iron'
+  | 'coffer'
+  | 'vault'
+  | 'gallery'
+  /** Vault arches, dome rings, beams, cove lips: gallery walnut that never casts sun shadows. */
+  | 'ceilingWood'
+  | 'fresco'
+  | 'sky';
 
 export type Parts = Record<PartSlot, THREE.BufferGeometry[]>;
 
@@ -255,6 +266,7 @@ export function createParts(): Parts {
     walnut: [], walnutFade: [], oak: [], darkEnv: [], brass: [], brassEnv: [], brassFade: [],
     plaster: [], bookRows: [], glass: [], shade: [], bulb: [], bankerGlass: [], leather: [],
     paper: [], rug: [], inlay: [], dome: [], signFace: [],
+    marble: [], gilt: [], iron: [], coffer: [], vault: [], gallery: [], ceilingWood: [], fresco: [], sky: [],
   };
 }
 
@@ -340,8 +352,8 @@ export function applyCameraDitherFade(mat: THREE.Material, near = 1.2, far = 3.2
 }
 
 export type EnvelopeShape =
-  | { kind: 'rect'; minX: number; maxX: number; minZ: number; maxZ: number; ceilY: number; band: number }
-  | { kind: 'circle'; radius: number; springY: number; band: number };
+  | { kind: 'rect'; minX: number; maxX: number; minZ: number; maxZ: number; ceilY: number; band: number; galleryCamY?: number }
+  | { kind: 'circle'; radius: number; springY: number; band: number; galleryCamY?: number };
 
 /**
  * Dollhouse cutaway for wall- and ceiling-mounted trim: when the camera is
@@ -353,12 +365,17 @@ export function applyEnvelopeCutaway(mat: THREE.Material, env: EnvelopeShape): T
   const f = (v: number) => v.toFixed(3);
   let test: string;
   if (env.kind === 'rect') {
+    // An orbit camera hovering inside the gallery band above gallery level counts as
+    // "outside" for that wall, so the near gallery, balustrade and colonnade never fill
+    // the foreground. Eye-level walkers stay below galleryCamY and see the full room.
+    const gy = f(env.galleryCamY ?? 1e4);
     test = `
+      bool hi = cameraPosition.y > ${gy};
       bool cut =
-        (cameraPosition.x > ${f(env.maxX)} && vCutWorld.x > ${f(env.maxX - env.band)}) ||
-        (cameraPosition.x < ${f(env.minX)} && vCutWorld.x < ${f(env.minX + env.band)}) ||
-        (cameraPosition.z > ${f(env.maxZ)} && vCutWorld.z > ${f(env.maxZ - env.band)}) ||
-        (cameraPosition.z < ${f(env.minZ)} && vCutWorld.z < ${f(env.minZ + env.band)}) ||
+        ((cameraPosition.x > ${f(env.maxX)} || (hi && cameraPosition.x > ${f(env.maxX - env.band)})) && vCutWorld.x > ${f(env.maxX - env.band)}) ||
+        ((cameraPosition.x < ${f(env.minX)} || (hi && cameraPosition.x < ${f(env.minX + env.band)})) && vCutWorld.x < ${f(env.minX + env.band)}) ||
+        ((cameraPosition.z > ${f(env.maxZ)} || (hi && cameraPosition.z > ${f(env.maxZ - env.band)})) && vCutWorld.z > ${f(env.maxZ - env.band)}) ||
+        ((cameraPosition.z < ${f(env.minZ)} || (hi && cameraPosition.z < ${f(env.minZ + env.band)})) && vCutWorld.z < ${f(env.minZ + env.band)}) ||
         (cameraPosition.y > ${f(env.ceilY)} && vCutWorld.y > ${f(env.ceilY - 1.2)});
       if (cut) discard;`;
   } else {
@@ -367,11 +384,14 @@ export function applyEnvelopeCutaway(mat: THREE.Material, env: EnvelopeShape): T
       float cutCamR = length(cutCam);
       vec2 cutFrag = vCutWorld.xz;
       float cutFragR = length(cutFrag);
+      vec2 cutN = cutFrag / max(cutFragR, 1e-4);
       if (cutCamR > ${f(env.radius)}) {
-        vec2 cutN = cutFrag / max(cutFragR, 1e-4);
         bool inBand = cutFragR > ${f(env.radius - env.band)} && dot(cutCam, cutN) > ${f(env.radius - 0.05)};
         bool inDome = vCutWorld.y > ${f(env.springY - 0.6)} && dot(cutN, cutCam / cutCamR) > 0.15;
         if (inBand || inDome) discard;
+      } else if (cutCamR > ${f(env.radius - env.band)} && cameraPosition.y > ${f(env.galleryCamY ?? 1e4)}) {
+        // Orbit camera up in the gallery band: drop the near arc of gallery + colonnade.
+        if (cutFragR > ${f(env.radius - env.band)} && vCutWorld.y < ${f(env.springY - 0.6)} && dot(cutN, cutCam / cutCamR) > 0.8) discard;
       }`;
   }
   chainCompile(mat, `cutaway:${JSON.stringify(env)}`, (shader) => {

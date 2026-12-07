@@ -116,6 +116,7 @@ float bookHash(vec2 p) {
 const FRAG_MAP = /* glsl */ `
 vec3 faceN = normalize(vFaceNormal);
 vec3 bookCoverLift = vec3(0.0);
+float bookGilt = 0.0;
 if (faceN.z > 0.5) {
 	// Front cover: real atlas tile (+ evening self-illumination lift).
 	vec3 coverTex = texture2D(uCoverAtlas, vCoverUv).rgb;
@@ -126,7 +127,11 @@ if (faceN.z > 0.5) {
 	// the overhanging shelf above (top) and along the shelf contact line.
 	float ao = mix(0.68, 1.0, 1.0 - smoothstep(0.84, 1.0, vFaceUv.y))
 		* mix(0.84, 1.0, smoothstep(0.0, 0.06, vFaceUv.y));
-	diffuseColor.rgb *= texture2D(uSpineAtlas, vSpineUv).rgb * ao;
+	vec3 spineTex = texture2D(uSpineAtlas, vSpineUv).rgb;
+	// Gilt foil rules (#d8b25a, linear ≈ 0.69/0.44/0.10) catch the light:
+	// a tight colour key drives metalness / gloss below.
+	bookGilt = 1.0 - smoothstep(0.05, 0.11, distance(spineTex, vec3(0.69, 0.44, 0.10)));
+	diffuseColor.rgb *= spineTex * ao;
 } else if (faceN.z < -0.5) {
 	// Back cover: woven cloth in the book's dominant color.
 	float cloth = bookHash(floor(vFaceUv * 180.0));
@@ -275,9 +280,17 @@ export class BookRenderer {
       shader.fragmentShader = shader.fragmentShader
         .replace('#include <common>', '#include <common>\n' + FRAG_PARS)
         .replace('#include <map_fragment>', FRAG_MAP)
+        .replace(
+          '#include <roughnessmap_fragment>',
+          '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.3, bookGilt);',
+        )
+        .replace(
+          '#include <metalnessmap_fragment>',
+          '#include <metalnessmap_fragment>\nmetalnessFactor = mix(metalnessFactor, 0.7, bookGilt);',
+        )
         .replace('#include <opaque_fragment>', FRAG_STATE);
     };
-    material.customProgramCacheKey = () => 'librarium-book-v2';
+    material.customProgramCacheKey = () => 'librarium-book-v3';
 
     const mesh = new THREE.InstancedMesh(geometry, material, count);
     mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -421,6 +434,9 @@ export class BookRenderer {
       if (!book) continue;
       const rec = this.records.get(book.id);
       if (rec && rec.hiddenTarget > 0.5) continue;
+      // A gap on a half-filled shelf can expose the back face of the same
+      // double-sided bay: never pick a book whose spine faces away.
+      if (rec && rec.outward.dot(ray.ray.direction) > 0.15) continue;
       return { book, point: hit.point };
     }
     return null;

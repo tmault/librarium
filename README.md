@@ -35,8 +35,14 @@ Walk through warm architectural walnut stacks, browse face-out indie bookstore t
 | Zoom / Dolly | Mouse wheel / pinch |
 | Glide through aisles | `W A S D` or Arrow keys |
 | Spotlight Search | `Cmd+K` / `Ctrl+K` or `/` |
-| Reset camera | `R` |
+| Reset camera | `R` (in walk mode: back to the entrance) |
 | Close book inspector / search | `Esc` |
+| Toggle eye-level walk mode | `V` or the footprints button |
+| Walk / walk faster (walk mode) | `W A S D` or Arrow keys / hold `Shift` |
+| Look around (walk mode) | Left-click + drag (a click without dragging still pulls a book) |
+| Step forward / back (walk mode) | Mouse wheel / pinch |
+| Render quality (Low / High / Ultra) | Gauge button (remembered per browser) |
+| Skip the arrival flythrough | Any click or key (plays once per session; off with reduced motion) |
 
 ## Quick Start (Docker Compose)
 

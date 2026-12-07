@@ -1,6 +1,8 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Dices,
+  Footprints,
+  Gauge,
   HelpCircle,
   Moon,
   RefreshCw,
@@ -10,8 +12,11 @@ import {
   Sun,
   X,
 } from 'lucide-react';
+import type { QualityTier } from '../scene/fx/quality';
+import { CoverThumb } from './CoverThumb';
 import type {
   BookSummary,
+  CameraMode,
   LibraryMeta,
   LightingMode,
   ReadStatus,
@@ -32,12 +37,47 @@ export interface TopBarProps {
   onSurprise: () => void;
   lighting: LightingMode;
   onToggleLighting: () => void;
+  cameraMode: CameraMode;
+  onToggleWalk: () => void;
+  quality: QualityTier;
+  onQualityChange: (tier: QualityTier) => void;
   onResetView: () => void;
   onReload: () => void;
   reloading: boolean;
   /** Incremented by App when Cmd+K or / is pressed. */
   focusSignal: number;
 }
+
+const QUALITY_ORDER: QualityTier[] = ['low', 'high', 'ultra'];
+const QUALITY_LABELS: Record<QualityTier, string> = { low: 'Low', high: 'High', ultra: 'Ultra' };
+const QUALITY_NOTES: Record<QualityTier, string> = {
+  low: 'fastest — no ambient occlusion or depth of field',
+  high: 'balanced — ambient occlusion, soft shadows, bokeh',
+  ultra: 'maximum — full-res AO, 4K shadows, sharper on retina',
+};
+
+const ORBIT_HELP: Array<[string, string]> = [
+  ['Drag', 'Orbit the library'],
+  ['Right / ⇧ Drag', 'Pan'],
+  ['Scroll', 'Zoom'],
+  ['WASD / ↑↓←→', 'Glide through the stacks'],
+  ['V', 'Walk at eye level'],
+  ['⌘K or /', 'Spotlight search'],
+  ['Click book', 'Pull it off the shelf'],
+  ['Esc', 'Close / clear'],
+  ['R', 'Reset view'],
+];
+
+const WALK_HELP: Array<[string, string]> = [
+  ['WASD / ↑↓←→', 'Walk the aisles'],
+  ['⇧ Shift', 'Walk faster'],
+  ['Drag', 'Look around'],
+  ['Scroll', 'Step forward / back'],
+  ['Click book', 'Pull it off the shelf'],
+  ['Esc', 'Put it back, return to your spot'],
+  ['R', 'Back to the entrance'],
+  ['V', 'Fly back out to orbit'],
+];
 
 const READ_STATUS_LABELS: Record<ReadStatus, string> = {
   unread: 'Unread',
@@ -58,6 +98,10 @@ function TopBarInner({
   onSurprise,
   lighting,
   onToggleLighting,
+  cameraMode,
+  onToggleWalk,
+  quality,
+  onQualityChange,
   onResetView,
   onReload,
   reloading,
@@ -239,11 +283,10 @@ function TopBarInner({
                       onMouseEnter={() => setActiveIndex(i)}
                       onClick={() => pick(book)}
                     >
-                      <img
+                      <CoverThumb
+                        book={book}
                         src={book.thumbUrl}
-                        alt=""
-                        loading="lazy"
-                        className="h-12 w-8 shrink-0 rounded-[3px] object-cover shadow-md"
+                        className="h-12 w-8 rounded-[3px] shadow-md"
                       />
                       <span className="min-w-0 flex-1">
                         <span className="block truncate font-serif text-sm font-medium t-ink">
@@ -437,6 +480,32 @@ function TopBarInner({
         </button>
         <button
           type="button"
+          className={`icon-btn ${cameraMode === 'walk' ? 'icon-btn-active' : ''}`}
+          onClick={onToggleWalk}
+          title={cameraMode === 'walk' ? 'Fly back out to the overview (V)' : 'Walk at eye level (V)'}
+          aria-label={cameraMode === 'walk' ? 'Leave walk mode' : 'Walk at eye level'}
+          aria-pressed={cameraMode === 'walk'}
+        >
+          <Footprints size={16} />
+        </button>
+        <button
+          type="button"
+          className="icon-btn relative"
+          onClick={() =>
+            onQualityChange(QUALITY_ORDER[(QUALITY_ORDER.indexOf(quality) + 1) % QUALITY_ORDER.length])
+          }
+          title={`Render quality: ${QUALITY_LABELS[quality]} (${QUALITY_NOTES[quality]}). Click for ${
+            QUALITY_LABELS[QUALITY_ORDER[(QUALITY_ORDER.indexOf(quality) + 1) % QUALITY_ORDER.length]]
+          }.`}
+          aria-label={`Render quality: ${QUALITY_LABELS[quality]}`}
+        >
+          <Gauge size={16} />
+          <span className="quality-badge" data-tier={quality}>
+            {quality === 'ultra' ? 'U' : quality === 'high' ? 'H' : 'L'}
+          </span>
+        </button>
+        <button
+          type="button"
           className="icon-btn"
           onClick={onResetView}
           title="Reset view (R)"
@@ -455,21 +524,12 @@ function TopBarInner({
             <HelpCircle size={16} />
           </button>
           {helpOpen && (
-            <div className="glass-strong absolute right-0 top-full mt-2 w-64 rounded-xl p-3 animate-pop-in">
+            <div className="glass-strong absolute right-0 top-full mt-2 w-72 rounded-xl p-3 animate-pop-in">
               <div className="mb-2 font-serif text-sm font-semibold t-ink">
-                Getting around
+                {cameraMode === 'walk' ? 'Walking the stacks' : 'Getting around'}
               </div>
               <ul className="space-y-1.5 text-xs t-soft">
-                {[
-                  ['Drag', 'Orbit the library'],
-                  ['Right / ⇧ Drag', 'Pan'],
-                  ['Scroll', 'Zoom'],
-                  ['WASD / ↑↓←→', 'Glide through the stacks'],
-                  ['⌘K or /', 'Spotlight search'],
-                  ['Click book', 'Pull it off the shelf'],
-                  ['Esc', 'Close / clear'],
-                  ['R', 'Reset view'],
-                ].map(([key, desc]) => (
+                {(cameraMode === 'walk' ? WALK_HELP : ORBIT_HELP).map(([key, desc]) => (
                   <li key={key} className="flex items-center justify-between gap-2">
                     <span className="kbd shrink-0">{key}</span>
                     <span className="text-right">{desc}</span>

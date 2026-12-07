@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type {
   BookSummary,
+  CameraMode,
   CameraMinimapState,
   GroupingMode,
   LayoutMode,
@@ -17,6 +18,8 @@ import { computeLayout, type LayoutResult } from './layoutEngine';
 import type { HeroLightPose } from './lightingRig';
 import { createEnvironment, createMaterials, type MaterialSet } from './materials';
 import { PostFX } from './postfx';
+import { ShelfDressing } from './shelfDressing';
+import { QUALITY_SETTINGS, detectQualityTier, rememberQualityTier, setGlobalQualityTier, type QualityTier } from './fx/quality';
 
 /** Max device pixel ratio — 1.5 keeps HDR bloom + MSAA affordable on retina screens. */
 const MAX_DPR = 1.5;
@@ -24,6 +27,11 @@ const MAX_DPR = 1.5;
 const LAYOUT_SHADOW_HOLD = 2.8;
 /** Short shadow refresh window after a hover / selection nudges a book on its shelf. */
 const NUDGE_SHADOW_HOLD = 0.6;
+
+/** Reading desks etc. the architecture places itself, if it exposes them (walk-mode collision). */
+function walkObstaclesOf(arch: Architecture): ReadonlyArray<{ x: number; z: number; rotY: number; hx: number; hz: number }> {
+  return (arch as unknown as { walkObstacles?: Array<{ x: number; z: number; rotY: number; hx: number; hz: number }> }).walkObstacles ?? [];
+}
 
 /**
  * Librarium — the self-contained 3D interactive library engine.
@@ -44,6 +52,7 @@ export class LibraryScene {
   private disposed = false;
   private resizeObserver: ResizeObserver;
   private postfx: PostFX;
+  private quality: QualityTier = 'high';
   private dpr = 1;
   /** Clock time until which the on-demand shadow map is re-rendered every frame. */
   private shadowHoldUntil = 0;
@@ -59,6 +68,7 @@ export class LibraryScene {
   private bookMap = new Map<number, BookSummary>();
   private layoutResult: LayoutResult | null = null;
   private architecture: Architecture | null = null;
+  private dressing: ShelfDressing | null = null;
   private bookRenderer: BookRenderer | null = null;
   private coverTextures: THREE.Texture[] = [];
   private hero: HeroBook | null = null;
@@ -91,6 +101,7 @@ export class LibraryScene {
   constructor(container: HTMLElement, callbacks: LibrarySceneCallbacks) {
     this.container = container;
     this.callbacks = callbacks;
+    if ((import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV) (window as unknown as { __librarium?: unknown }).__librarium = this;
 
     // MSAA happens in the HalfFloat composer target, so the default framebuffer needs none.
     this.renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
@@ -121,12 +132,16 @@ export class LibraryScene {
     this.envTexture = createEnvironment(this.renderer);
     this.scene.environment = this.envTexture;
 
-    this.postfx = new PostFX(this.renderer, this.scene, this.camera, this.lightingMode);
+    this.quality = detectQualityTier(this.renderer);
+    setGlobalQualityTier(this.quality);
+    this.postfx = new PostFX(this.renderer, this.scene, this.camera, this.lightingMode, this.quality);
 
     this.controller = new CameraController(this.camera, canvas);
     this.controller.setLayoutMode(this.layoutMode);
     this.controller.onResetRequest = () => this.resetCamera();
     this.controller.onEscape = () => this.selectBookById(null);
+    this.controller.onModeChange = (m) => this.callbacks.onCameraModeChange?.(m);
+    this.controller.onArrivalChange = (a) => this.callbacks.onArrivalChange?.(a);
 
     canvas.addEventListener('pointerdown', this.onPointerDown);
     canvas.addEventListener('pointermove', this.onPointerMove);
@@ -156,7 +171,7 @@ export class LibraryScene {
     const result = computeLayout(payload, this.layoutMode, this.groupingMode);
     this.layoutResult = result;
     this.controller.setLayoutMode(this.layoutMode);
-    this.controller.setBounds(result.worldBounds);
+    this.controller.setBounds(result.worldBounds, result.architecture);
     this.rebuildHighlightedPoints();
 
     const atlas = payload.meta.atlas;
@@ -177,12 +192,16 @@ export class LibraryScene {
       this.architecture = new Architecture(
         this.scene, result.architecture, result.worldBounds, this.mats, this.renderer, this.lightingMode,
       );
+      this.controller.setWalkObstacles(walkObstaclesOf(this.architecture));
+      this.dressing = new ShelfDressing(this.scene, result.architecture.dressing);
+      this.dressing.setDimmed(!!this.highlighted);
       this.callbacks.onSectionsChange(result.sections);
       this.cameraDirty = true;
       this.invalidateShadows();
       if (this.firstBuild) {
         this.firstBuild = false;
         this.controller.reset(false);
+        this.controller.startArrival();
       }
       if (!this.readyFired) {
         this.readyFired = true;
@@ -212,10 +231,27 @@ export class LibraryScene {
     this.postfx.setMood(lighting);
   }
 
+  /** Rendering quality tier ('low' | 'high' | 'ultra'): AO, bokeh, grain/CA, MSAA, DPR cap, shadow map size. */
+  setQuality(tier: QualityTier): void {
+    if (this.disposed || tier === this.quality) return;
+    this.quality = tier;
+    setGlobalQualityTier(tier);
+    rememberQualityTier(tier);
+    this.postfx.setQuality(tier);
+    this.architecture?.rig.setQuality(tier);
+    this.resize();
+    this.invalidateShadows();
+  }
+
+  getQuality(): QualityTier {
+    return this.quality;
+  }
+
   setHighlightedBookIds(ids: Set<number> | null): void {
     if (this.disposed) return;
     this.highlighted = ids;
     this.bookRenderer?.setHighlight(ids);
+    this.dressing?.setDimmed(!!ids);
     this.rebuildHighlightedPoints();
     this.cameraDirty = true;
   }
@@ -246,6 +282,7 @@ export class LibraryScene {
     const rec = this.bookRenderer.getRecord(bookId);
     if (!rec) return;
     this.selectedId = bookId;
+    this.controller.beginInspect();
     this.bookRenderer.setHidden(bookId);
     this.hero = new HeroBook(this.scene, book, { pos: rec.pos.clone(), quat: rec.quat.clone() });
     this.invalidateShadows(NUDGE_SHADOW_HOLD);
@@ -304,6 +341,16 @@ export class LibraryScene {
     this.controller.reset(true);
   }
 
+  /** Orbit overview ↔ eye-level walk mode (reported back via onCameraModeChange). */
+  setCameraMode(mode: CameraMode): void {
+    if (this.disposed) return;
+    this.controller.setMode(mode);
+  }
+
+  getCameraMode(): CameraMode {
+    return this.controller.cameraMode;
+  }
+
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
@@ -352,6 +399,8 @@ export class LibraryScene {
       this.architecture.dispose(this.scene);
       this.architecture = null;
     }
+    this.dressing?.dispose();
+    this.dressing = null;
     for (const t of this.coverTextures) t.dispose();
     this.coverTextures = [];
     this.hoverId = null;
@@ -375,12 +424,16 @@ export class LibraryScene {
     }
     const result = computeLayout(this.payload, this.layoutMode, this.groupingMode);
     this.layoutResult = result;
-    this.controller.setBounds(result.worldBounds);
+    this.controller.setBounds(result.worldBounds, result.architecture);
     this.bookRenderer.setPlacements(result.placements, animate);
     if (this.architecture) this.architecture.dispose(this.scene);
     this.architecture = new Architecture(
       this.scene, result.architecture, result.worldBounds, this.mats, this.renderer, this.lightingMode,
     );
+    this.controller.setWalkObstacles(walkObstaclesOf(this.architecture));
+    this.dressing?.dispose();
+    this.dressing = new ShelfDressing(this.scene, result.architecture.dressing, animate);
+    this.dressing.setDimmed(!!this.highlighted);
     this.rebuildHighlightedPoints();
     this.callbacks.onSectionsChange(result.sections);
     this.cameraDirty = true;
@@ -396,6 +449,7 @@ export class LibraryScene {
   private deselect(): void {
     if (this.selectedId == null) return;
     this.selectedId = null;
+    this.controller.endInspect();
     this.callbacks.onSelectBook(null);
     if (this.hero) {
       const hero = this.hero;
@@ -435,7 +489,7 @@ export class LibraryScene {
   private resize(): void {
     const w = Math.max(1, this.container.clientWidth);
     const h = Math.max(1, this.container.clientHeight);
-    this.dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
+    this.dpr = Math.min(window.devicePixelRatio || 1, QUALITY_SETTINGS[this.quality].maxDpr);
     this.renderer.setPixelRatio(this.dpr);
     this.renderer.setSize(w, h, false);
     this.postfx.setSize(w, h, this.dpr);
@@ -608,6 +662,7 @@ export class LibraryScene {
       if (this.returningHero.isGone) this.returningHero = null;
     }
     this.architecture?.update(dt, time);
+    this.dressing?.update(dt);
     this.updateLighting(dt, time);
     this.postfx.render(dt);
     this.maybeEmitCamera(time);
@@ -629,7 +684,7 @@ export class LibraryScene {
         rig.setHero(null);
       }
     }
-    this.postfx.setInspecting(!!hero);
+    this.postfx.setInspecting(!!hero, hero ? this.heroPose.pos : null);
     this.postfx.update(dt);
 
     const books = this.bookRenderer as unknown as { isTransitioning?: boolean } | null;

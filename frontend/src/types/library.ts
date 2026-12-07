@@ -2,6 +2,8 @@ export type LayoutMode = 'stacks' | 'bookstore' | 'rotunda';
 export type GroupingMode = 'genre' | 'shelf' | 'author' | 'year' | 'color' | 'recent';
 export type LightingMode = 'evening' | 'daylight';
 export type ReadStatus = 'unread' | 'reading' | 'read';
+/** 'orbit' = the overview camera; 'walk' = eye-level first-person walking. */
+export type CameraMode = 'orbit' | 'walk';
 
 export interface BookFormat {
   format: string;
@@ -140,4 +142,8 @@ export interface LibrarySceneCallbacks {
   onSectionsChange: (sections: SceneSectionInfo[]) => void;
   onCameraMove: (state: CameraMinimapState) => void;
   onReady: () => void;
+  /** Camera mode changed (orbit ↔ eye-level walk). */
+  onCameraModeChange?: (mode: CameraMode) => void;
+  /** The arrival flythrough started (true) or finished / was skipped (false). */
+  onArrivalChange?: (active: boolean) => void;
 }

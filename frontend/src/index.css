@@ -267,3 +267,206 @@
     opacity: 1;
   }
 }
+/* ------------------------------------------------------------------ */
+/*  Cover thumbnails: colour + initials tile under the real cover      */
+/* ------------------------------------------------------------------ */
+.cover-thumb-initials {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: theme('fontFamily.serif');
+  font-weight: 600;
+  font-size: 0.8em;
+  letter-spacing: 0.04em;
+  opacity: 0.85;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  box-shadow: inset 2px 0 0 rgba(0, 0, 0, 0.18), inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+  user-select: none;
+}
+
+/* ------------------------------------------------------------------ */
+/*  HUD fades away during the arrival cinematic                         */
+/* ------------------------------------------------------------------ */
+.hud-layer {
+  transition: opacity 0.9s ease;
+}
+.hud-layer.hud-hidden {
+  opacity: 0;
+  pointer-events: none;
+}
+.hud-layer.hud-hidden * {
+  pointer-events: none !important;
+}
+
+/* ------------------------------------------------------------------ */
+/*  Arrival flythrough: letterbox + title card                          */
+/* ------------------------------------------------------------------ */
+.arrival-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 45;
+  pointer-events: none;
+}
+.arrival-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 9vh;
+  background: #050403;
+  transition: transform 1.1s cubic-bezier(0.65, 0, 0.35, 1);
+}
+.arrival-bar-top {
+  top: 0;
+  transform: translateY(-100%);
+}
+.arrival-bar-bottom {
+  bottom: 0;
+  transform: translateY(100%);
+}
+.arrival-overlay.is-playing .arrival-bar {
+  transform: translateY(0);
+}
+.arrival-title {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(9vh + 5.5vh);
+  text-align: center;
+  color: #f6eedf;
+  text-shadow: 0 2px 24px rgba(0, 0, 0, 0.65);
+  opacity: 0;
+}
+.arrival-overlay.is-playing .arrival-title {
+  animation: librarium-title 7.4s ease-in-out 0.9s both;
+}
+.arrival-title-word {
+  font-family: theme('fontFamily.serif');
+  font-weight: 600;
+  font-size: clamp(2.4rem, 5.2vw, 4.6rem);
+  letter-spacing: 0.22em;
+  padding-left: 0.22em;
+  line-height: 1;
+}
+.arrival-title-rule {
+  margin: 0.9rem auto 0.7rem;
+  height: 1px;
+  width: 7rem;
+  background: linear-gradient(90deg, transparent, rgba(251, 191, 36, 0.75), transparent);
+}
+.arrival-title-sub {
+  font-size: 0.72rem;
+  letter-spacing: 0.42em;
+  padding-left: 0.42em;
+  text-transform: uppercase;
+  color: rgba(246, 238, 223, 0.72);
+}
+.arrival-skip {
+  position: absolute;
+  right: 1.4rem;
+  bottom: calc(4.5vh - 0.5em);
+  font-size: 0.68rem;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: rgba(246, 238, 223, 0.45);
+  opacity: 0;
+  transition: opacity 0.6s ease 1.2s;
+}
+.arrival-overlay.is-playing .arrival-skip {
+  opacity: 1;
+}
+@keyframes librarium-title {
+  0% {
+    opacity: 0;
+    transform: translateY(10px);
+    filter: blur(6px);
+  }
+  18%,
+  72% {
+    opacity: 1;
+    transform: translateY(0);
+    filter: blur(0);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-6px);
+    filter: blur(3px);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/*  Walk mode: centre reticle + transient hint                          */
+/* ------------------------------------------------------------------ */
+.walk-reticle {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  margin: -3px 0 0 -3px;
+  border-radius: 999px;
+  background: rgba(255, 248, 236, 0.75);
+  box-shadow: 0 0 0 1.5px rgba(0, 0, 0, 0.35);
+  pointer-events: none;
+  z-index: 30;
+}
+.walk-hint {
+  position: fixed;
+  left: 50%;
+  top: 4.9rem;
+  z-index: 35;
+  transform: translateX(-50%);
+  pointer-events: none;
+  animation: librarium-walk-hint 6s ease both;
+}
+@keyframes librarium-walk-hint {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 8px);
+  }
+  8%,
+  80% {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, 4px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .arrival-bar,
+  .hud-layer {
+    transition: none;
+  }
+  .walk-hint {
+    animation: none;
+  }
+  .arrival-overlay.is-playing .arrival-title {
+    animation: none;
+    opacity: 1;
+  }
+}
+
+/* Quality tier badge on the gauge button */
+.quality-badge {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  min-width: 12px;
+  height: 12px;
+  padding: 0 2px;
+  border-radius: 4px;
+  font-size: 8px;
+  font-weight: 700;
+  line-height: 12px;
+  text-align: center;
+  background: var(--chip-bg-hover);
+  color: var(--ink-soft);
+}
+.quality-badge[data-tier='ultra'] {
+  background: var(--accent);
+  color: var(--accent-ink);
+}

@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Library, Loader2, X } from 'lucide-react';
+import { AlertTriangle, Footprints, Library, Loader2, X } from 'lucide-react';
 import { LibraryScene } from './scene/LibraryScene';
+import type { QualityTier } from './scene/fx/quality';
 import type {
   BookSummary,
   CameraMinimapState,
+  CameraMode,
   GroupingMode,
   LayoutMode,
   LibraryPayload,
@@ -69,6 +71,11 @@ export default function App() {
   const [lighting, setLighting] = useState<LightingMode>('evening');
   const [focusSignal, setFocusSignal] = useState(0);
   const [errorDismissed, setErrorDismissed] = useState(false);
+  const [cameraMode, setCameraMode] = useState<CameraMode>('orbit');
+  /** Bumped each time walk mode is entered, to replay the controls hint. */
+  const [walkHint, setWalkHint] = useState(0);
+  const [arrivalPhase, setArrivalPhase] = useState<'none' | 'enter' | 'playing' | 'leaving'>('none');
+  const [quality, setQuality] = useState<QualityTier>('high');
 
   /* Throttle camera → minimap updates (trailing, so the final pose lands). */
   const cameraPendingRef = useRef<CameraMinimapState | null>(null);
@@ -98,8 +105,14 @@ export default function App() {
         }
       },
       onReady: () => setSceneReady(true),
+      onCameraModeChange: (mode) => {
+        setCameraMode(mode);
+        if (mode === 'walk') setWalkHint((n) => n + 1);
+      },
+      onArrivalChange: (active) => setArrivalPhase(active ? 'enter' : 'leaving'),
     });
     sceneRef.current = scene;
+    setQuality(scene.getQuality());
 
     // If the catalog already arrived (e.g. StrictMode remount), feed it now.
     if (payloadRef.current) scene.setLibrary(payloadRef.current);
@@ -139,6 +152,28 @@ export default function App() {
     setErrorDismissed(false);
   }, [error]);
 
+  /* Arrival letterbox: mount → slide bars in → (cinematic) → slide out → unmount. */
+  useEffect(() => {
+    if (arrivalPhase === 'enter') {
+      const raf = requestAnimationFrame(() =>
+        requestAnimationFrame(() => setArrivalPhase((p) => (p === 'enter' ? 'playing' : p))),
+      );
+      return () => cancelAnimationFrame(raf);
+    }
+    if (arrivalPhase === 'leaving') {
+      const t = window.setTimeout(() => setArrivalPhase((p) => (p === 'leaving' ? 'none' : p)), 1200);
+      return () => window.clearTimeout(t);
+    }
+    return undefined;
+  }, [arrivalPhase]);
+
+  /* Retire the walk-mode controls hint after it has faded. */
+  useEffect(() => {
+    if (!walkHint) return undefined;
+    const t = window.setTimeout(() => setWalkHint(0), 6200);
+    return () => window.clearTimeout(t);
+  }, [walkHint]);
+
   /* ---- Actions ---- */
   const closeInspector = useCallback(() => {
     sceneRef.current?.selectBookById(null);
@@ -166,6 +201,17 @@ export default function App() {
 
   const handleResetView = useCallback(() => {
     sceneRef.current?.resetCamera();
+  }, []);
+
+  const handleToggleWalk = useCallback(() => {
+    const scene = sceneRef.current;
+    if (!scene) return;
+    scene.setCameraMode(scene.getCameraMode() === 'walk' ? 'orbit' : 'walk');
+  }, []);
+
+  const handleQualityChange = useCallback((tier: QualityTier) => {
+    sceneRef.current?.setQuality(tier);
+    setQuality(sceneRef.current?.getQuality() ?? tier);
   }, []);
 
   const handleToggleLighting = useCallback(() => {
@@ -226,10 +272,13 @@ export default function App() {
       if (e.key.toLowerCase() === 'r' && !isTypingTarget(e.target) && !e.metaKey && !e.ctrlKey && !e.altKey) {
         sceneRef.current?.resetCamera();
       }
+      if (e.key.toLowerCase() === 'v' && !e.repeat && !isTypingTarget(e.target) && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        handleToggleWalk();
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectedBook, query, activeFilterCount, closeInspector, setQuery, clearFilters]);
+  }, [selectedBook, query, activeFilterCount, closeInspector, setQuery, clearFilters, handleToggleWalk]);
 
   /* ---- Derived lookups ---- */
   const booksById = useMemo(() => {
@@ -253,9 +302,9 @@ export default function App() {
       {/* Full-viewport 3D canvas */}
       <div ref={canvasContainerRef} className="fixed inset-0" />
 
-      {/* HUD */}
+      {/* HUD (fades away during the arrival cinematic) */}
       {payload && !showLoading && (
-        <>
+        <div className={`hud-layer ${arrivalPhase === 'enter' || arrivalPhase === 'playing' ? 'hud-hidden' : ''}`}>
           <TopBar
             meta={payload.meta}
             query={query}
@@ -269,6 +318,10 @@ export default function App() {
             onSurprise={handleSurprise}
             lighting={lighting}
             onToggleLighting={handleToggleLighting}
+            cameraMode={cameraMode}
+            onToggleWalk={handleToggleWalk}
+            quality={quality}
+            onQualityChange={handleQualityChange}
             onResetView={handleResetView}
             onReload={handleReload}
             reloading={reloading}
@@ -312,7 +365,34 @@ export default function App() {
             searchActive={searchActive}
             onFlyTo={handleFlyToWorld}
           />
-        </>
+
+          {cameraMode === 'walk' && !selectedBook && <div className="walk-reticle" aria-hidden="true" />}
+          {cameraMode === 'walk' && walkHint > 0 && (
+            <div key={walkHint} className="walk-hint glass flex items-center gap-2.5 rounded-full px-4 py-2 text-xs t-soft">
+              <Footprints size={14} className="t-accent" />
+              <span><span className="kbd">WASD</span> walk</span>
+              <span><span className="kbd">⇧</span> faster</span>
+              <span>drag to look</span>
+              <span><span className="kbd">V</span> fly out</span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Arrival cinematic: letterbox + title card */}
+      {arrivalPhase !== 'none' && (
+        <div className={`arrival-overlay ${arrivalPhase === 'playing' ? 'is-playing' : ''}`} aria-hidden="true">
+          <div className="arrival-bar arrival-bar-top" />
+          <div className="arrival-bar arrival-bar-bottom" />
+          <div className="arrival-title">
+            <div className="arrival-title-word">Librarium</div>
+            <div className="arrival-title-rule" />
+            <div className="arrival-title-sub">
+              {payload ? `${payload.meta.bookCount.toLocaleString()} volumes` : 'The library'}
+            </div>
+          </div>
+          <div className="arrival-skip">Click or press any key to skip</div>
+        </div>
       )}
 
       {/* Soft error banner (catalog loaded, resync failed) */}

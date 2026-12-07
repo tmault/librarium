@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import type { BookSummary, LibraryMeta, ReadStatus } from '../types/library';
 import { useBookDetail, type LibraryFilters } from '../hooks/useLibrary';
+import { CoverThumb } from './CoverThumb';
 
 export interface BookInspectorProps {
   book: BookSummary;
@@ -149,10 +150,12 @@ function BookInspectorInner({
       <div className="scroll-slim flex-1 space-y-5 overflow-y-auto px-4 py-4">
         {/* Cover + title */}
         <div className="flex gap-4">
-          <img
+          <CoverThumb
+            key={book.id}
+            book={book}
             src={book.coverUrl}
             alt={`Cover of ${book.title}`}
-            className="h-36 w-24 shrink-0 rounded-md object-cover shadow-xl"
+            className="h-36 w-24 rounded-md shadow-xl"
           />
           <div className="min-w-0 flex-1">
             <div className="mb-1.5 flex items-center gap-1.5 text-[11px] t-faint">
@@ -343,11 +346,10 @@ function BookInspectorInner({
                   onClick={() => onFlyToBook(sim.id)}
                   title={`Fly to ${sim.title}`}
                 >
-                  <img
+                  <CoverThumb
+                    book={sim}
                     src={sim.thumbUrl}
-                    alt=""
-                    loading="lazy"
-                    className="h-14 w-9 shrink-0 rounded-[3px] object-cover shadow"
+                    className="h-14 w-9 rounded-[3px] shadow"
                   />
                   <span className="min-w-0">
                     <span className="line-clamp-2 font-serif text-xs font-medium leading-snug t-ink">

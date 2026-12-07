@@ -3,7 +3,6 @@ import type { LightingMode } from '../types/library';
 import type { ArchitectureSpec, WorldBounds } from './layoutEngine';
 import { LightingRig } from './lightingRig';
 import { makeGlowTexture, mulberry32, type MaterialSet } from './materials';
-import { CEILING_Y_HALL, CEILING_Y_ROTUNDA, ROOM_MARGIN, SUN_DIR } from './sceneConstants';
 import {
   applyCameraDitherFade,
   applyEnvelopeCutaway,
@@ -12,8 +11,6 @@ import {
   createParts,
   isClear,
   mergeClean,
-  pushXf,
-  wallFrame,
   type EnvelopeShape,
   type Footprint,
   type PartSlot,
@@ -24,34 +21,27 @@ import { buildBookends } from './props/bookends';
 import { addReadingTable, readingTableFootprint } from './props/readingRoom';
 import { RotundaCentrepiece } from './props/rotundaCentrepiece';
 import { addMedallionRug, addRunner } from './props/rugs';
-import { addBankerLamp, addPendant, addWallSconce } from './props/sconces';
-import { LightShafts, circularOutline, windowShaftSource, type ShaftSource } from './props/shafts';
+import { addBankerLamp, addPendant } from './props/sconces';
+import { LightShafts } from './props/shafts';
 import { buildSigns } from './props/signs';
-import { WALL_CASE_DEPTH, buildBookcase, buildDisplayTable, buildPilaster, buildWallRun } from './props/trim';
-import { addArchedWindow, type WindowInfo } from './props/windows';
+import { buildBookcase, buildDisplayTable } from './props/trim';
+import { GrandMaterials, type GlowBands } from './architecture/grandMaterials';
+import { buildGrandHall } from './architecture/grandHall';
+import { buildGrandRotunda } from './architecture/grandRotunda';
 
 /**
  * Builds the heirloom reading room around a LayoutResult's architecture spec:
- * a properly scaled hall (coffered timber ceiling, clerestory windows,
- * book-lined perimeter cases) or a domed rotunda (fluted pilasters, arched
- * cases, coffered dome + oculus), sculpted walnut bays with baked AO, rolling
- * ladders, reading tables, rugs, lamps, a rotating armillary centrepiece,
- * daylight god-rays, one-atlas section signs and brass bookends.
+ * a two-storey hall (marble colonnade + iron-railed gallery, upper cases,
+ * clerestory, and a coffered oak barrel vault for the Stacks or a skylit
+ * coffered ceiling for the Bookstore) or a three-tier rotunda under a
+ * coffered Pantheon dome with a painted-sky cap and a glazed oculus; sculpted
+ * walnut bays with baked AO, rolling ladders, spiral stairs, marble busts,
+ * reading tables, rugs, lamps, a rotating armillary centrepiece, daylight
+ * god-rays, one-atlas section signs and brass bookends.
  *
  * Almost everything merges into one mesh per material slot, keeping the
- * architecture's main-pass draw calls in the mid-20s for every layout.
+ * architecture's main-pass draw calls in the mid-30s for every layout.
  */
-
-interface RoomResult {
-  envelope: EnvelopeShape;
-  windows: WindowInfo[];
-  lamps: THREE.Vector3[];
-  shaftSources: ShaftSource[];
-  /** Ceiling anchor for a pendant cord above (x, z). */
-  anchorsFor(x: number, z: number): THREE.Vector3[];
-  /** Interior rectangle usable by free-standing props. */
-  inner: { minX: number; maxX: number; minZ: number; maxZ: number };
-}
 
 const GLASS_NIGHT = new THREE.Color('#2b3652');
 const GLASS_DAY = new THREE.Color('#fff2d8');
@@ -93,14 +83,18 @@ export class Architecture {
   private bulbMat: THREE.MeshStandardMaterial;
   private glassMat: THREE.MeshStandardMaterial;
   private signFaceMat: THREE.MeshStandardMaterial | null = null;
-  private domeMat: THREE.MeshStandardMaterial | null = null;
+  private grand = new GrandMaterials();
+  private ocShaft: LightShafts | null = null;
+  private ocPoolMat: THREE.MeshBasicMaterial | null = null;
   private shafts: LightShafts;
   private centrepiece: RotundaCentrepiece | null = null;
   private bookends: THREE.InstancedMesh | null = null;
   private wallEvening = new THREE.Color('#6e5f4a');
   private wallDay = new THREE.Color('#ffffff');
-  private domeEvening = new THREE.Color('#5c4e3c');
-  private domeDay = new THREE.Color('#fff8ec');
+  /** Ground-floor architecture footprints (columns, spiral stairs, busts). */
+  readonly colliders: Footprint[] = [];
+  /** Everything solid on the ground floor (bays, ladders, tables, signs, columns, stairs, busts, desks) for walk-mode collision. */
+  readonly walkObstacles: Footprint[] = [];
 
   constructor(
     scene: THREE.Scene,
@@ -125,11 +119,6 @@ export class Architecture {
     const tableFootprints: Footprint[] = spec.tables.map((t) => ({
       x: t.x, z: t.z, rotY: t.rotY, hx: t.width / 2 + 0.1, hz: t.depth / 2 + 0.05,
     }));
-
-    // --- Room envelope ---
-    this.glassMat = this.props.windowGlass();
-    const room = isRotunda ? this.buildRotunda(parts, spec) : this.buildHall(parts, bounds);
-    lampPositions.push(...room.lamps);
 
     // --- Heirloom bays (+ rolling ladders on roughly every second bay) ---
     const ladderFootprints: Footprint[] = [];
@@ -157,7 +146,18 @@ export class Architecture {
     }));
     const floorSigns = spec.layout === 'bookstore' ? signFootprints : [];
 
-    const obstacles: Footprint[] = [...bayFootprints, ...ladderFootprints, ...tableFootprints, ...floorSigns];
+    // --- Room envelope: colonnade + gallery, upper storey, vault / dome, stairs, busts ---
+    this.glassMat = this.props.windowGlass();
+    const baseObstacles: Footprint[] = [...bayFootprints, ...ladderFootprints, ...tableFootprints, ...floorSigns];
+    const room = isRotunda
+      ? buildGrandRotunda(parts, spec, baseObstacles)
+      : buildGrandHall(parts, spec, bounds, baseObstacles);
+    lampPositions.push(...room.lamps);
+    this.addStatic(room.floor, this.mats.floor, { receive: true });
+    this.colliders.push(...room.colliders);
+    this.dustSpanY = Math.min(room.topY - 1, 11);
+
+    const obstacles: Footprint[] = [...baseObstacles, ...room.colliders];
     const inner = room.inner;
     const insideRoom = (f: Footprint) => {
       const a = footprintAABB(f);
@@ -207,6 +207,7 @@ export class Architecture {
       lampPositions.push(res.lamp);
       tableCount++;
     }
+    const lampTables: Footprint[] = [];
     // Any spec banker lamp that didn't get a table (and isn't the rotunda centre) stands on a small walnut lamp table.
     for (const l of spec.lamps) {
       if (l.kind !== 'banker') continue;
@@ -218,14 +219,21 @@ export class Architecture {
       parts.walnut.push(bakeVertexShade(box(0.12, 0.72, 0.12, l.x, 0.36, l.z), 0.9));
       parts.walnut.push(box(0.46, 0.05, 0.46, l.x, 0.025, l.z));
       lampPositions.push(addBankerLamp(parts, l.x, 0.76, l.z, 0));
+      lampTables.push(fp);
     }
 
-    // --- Pendants: lifted to 4.6–5.2 m on dither-faded cords ---
+    // Floor-standing solids for walk-mode collision (ladder clearances are deliberately left walkable).
+    this.walkObstacles.push(...bayFootprints, ...tableFootprints, ...floorSigns, ...room.colliders, ...placedTables, ...lampTables);
+    if (isRotunda) this.walkObstacles.push({ x: 0, z: 0, rotY: 0, hx: 0.75, hz: 0.75 });
+
+    // --- Pendants: shade rim at the spec height (layoutEngine derives it from the ceiling), kept just under the anchor ---
     const poolParts: THREE.BufferGeometry[] = [];
     for (const lamp of spec.lamps) {
       if (lamp.kind !== 'pendant') continue;
-      const y = THREE.MathUtils.clamp(lamp.y + 1.0, 4.6, 5.2);
-      lampPositions.push(addPendant(parts, lamp.x, y, lamp.z, room.anchorsFor(lamp.x, lamp.z)));
+      const anchors = room.anchorsFor(lamp.x, lamp.z);
+      const ceil = Math.min(...anchors.map((a) => a.y));
+      const y = THREE.MathUtils.clamp(lamp.y, 2.4, ceil - 0.6);
+      lampPositions.push(addPendant(parts, lamp.x, y, lamp.z, anchors));
       if (poolParts.length < 60) {
         const g = new THREE.PlaneGeometry(3.6, 3.6);
         g.rotateX(-Math.PI / 2);
@@ -296,12 +304,13 @@ export class Architecture {
       paper: mats.paper,
       rug: parts.rug.length ? this.props.rug(isRotunda ? 'medallion' : 'runner') : null,
       inlay: parts.inlay.length ? this.props.compassInlay() : null,
-      dome: this.domeMat,
+      dome: null,
       signFace: this.signFaceMat,
+      ...this.grandSlotMaterials(parts, room.glowBands, env),
     };
-    const colorSlots = new Set<PartSlot>(['walnut', 'oak', 'darkEnv']);
-    const shadowSlots = new Set<PartSlot>(['walnut', 'walnutFade', 'oak', 'leather', 'paper']);
-    const noReceive = new Set<PartSlot>(['bulb', 'glass', 'signFace']);
+    const colorSlots = new Set<PartSlot>(['walnut', 'oak', 'darkEnv', 'coffer', 'vault', 'gallery', 'ceilingWood']);
+    const shadowSlots = new Set<PartSlot>(['walnut', 'walnutFade', 'oak', 'leather', 'paper', 'marble', 'iron', 'gallery']);
+    const noReceive = new Set<PartSlot>(['bulb', 'glass', 'signFace', 'sky', 'fresco', 'coffer', 'vault']);
     (Object.keys(parts) as PartSlot[]).forEach((slot) => {
       const mat = slotMaterial[slot];
       const geos = parts[slot];
@@ -327,6 +336,25 @@ export class Architecture {
     // --- Daylight god-ray shafts ---
     this.shafts = new LightShafts(room.shaftSources);
     if (this.shafts.mesh) this.group.add(this.shafts.mesh);
+
+    // --- Rotunda oculus: a stronger beam (sunlight by day, a faint moonbeam by night) + its pool on the floor ---
+    if (room.oculus) {
+      const oc = room.oculus;
+      this.ocShaft = new LightShafts([oc.shaft], { dayOpacity: 0.15, nightOpacity: 0.045, nightColor: '#8ea6ff' });
+      if (this.ocShaft.mesh) this.group.add(this.ocShaft.mesh);
+      const ocTex = makeGlowTexture('rgba(255,255,255,0.95)', 'rgba(255,255,255,0)');
+      this.ownedTextures.push(ocTex);
+      this.ocPoolMat = own(
+        new THREE.MeshBasicMaterial({ map: ocTex, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending }),
+      );
+      const g = new THREE.PlaneGeometry(oc.poolR * 2.6, oc.poolR * 2.6);
+      g.rotateX(-Math.PI / 2);
+      g.translate(oc.poolX, 0.03, oc.poolZ);
+      const pool = new THREE.Mesh(g, this.ocPoolMat);
+      pool.name = 'arch:oculusPool';
+      pool.renderOrder = 2;
+      this.group.add(pool);
+    }
 
     // --- Additive floor light pools (one draw call) ---
     const glowTex = makeGlowTexture('rgba(255,214,150,0.9)');
@@ -391,274 +419,31 @@ export class Architecture {
   }
 
   // -------------------------------------------------------------------------
-  // Rectangular reading hall (Grand Stacks & Bookstore)
-  // -------------------------------------------------------------------------
 
-  private buildHall(parts: Parts, bounds: WorldBounds): RoomResult {
-    const minX = bounds.minX - ROOM_MARGIN;
-    const maxX = bounds.maxX + ROOM_MARGIN;
-    const minZ = bounds.minZ - ROOM_MARGIN;
-    const maxZ = bounds.maxZ + ROOM_MARGIN;
-    const lenX = maxX - minX;
-    const lenZ = maxZ - minZ;
-    const cx = (minX + maxX) / 2;
-    const cz = (minZ + maxZ) / 2;
-    const H = CEILING_Y_HALL;
-    const CD = WALL_CASE_DEPTH;
-
-    // Floor.
-    const floorGeo = new THREE.PlaneGeometry(lenX, lenZ);
-    floorGeo.rotateX(-Math.PI / 2);
-    floorGeo.translate(cx, 0, cz);
-    this.addStatic(floorGeo, this.mats.floor, { receive: true });
-
-    // Plaster shell (outward normals + BackSide material = visible from inside only).
-    const walls: Array<[number, number, number, number]> = [
-      // [rotY, x, z, width]
-      [Math.PI / 2, maxX, cz, lenZ],
-      [-Math.PI / 2, minX, cz, lenZ],
-      [0, cx, maxZ, lenX],
-      [Math.PI, cx, minZ, lenX],
-    ];
-    for (const [rot, x, z, w] of walls) {
-      const g = new THREE.PlaneGeometry(w, H);
-      g.rotateY(rot);
-      g.translate(x, H / 2, z);
-      parts.plaster.push(g);
-    }
-    const ceil = new THREE.PlaneGeometry(lenX, lenZ);
-    ceil.rotateX(-Math.PI / 2);
-    ceil.translate(cx, H, cz);
-    parts.plaster.push(ceil);
-
-    // Wall frames: local +X along the wall, +Z inward.
-    const frames = {
-      px: { m: wallFrame(maxX, minZ + CD, -1, 0), len: lenZ - 2 * CD },
-      nx: { m: wallFrame(minX, maxZ - CD, 1, 0), len: lenZ - 2 * CD },
-      pz: { m: wallFrame(maxX, maxZ, 0, -1), len: lenX },
-      nz: { m: wallFrame(minX, minZ, 0, 1), len: lenX },
-    };
-    for (const f of Object.values(frames)) {
-      buildWallRun(parts, f.m, f.len, { ladders: Math.max(1, Math.floor(f.len / 9)) });
-    }
-
-    // Arched clerestory windows on ±X walls with sconces between them.
-    const windows: WindowInfo[] = [];
-    const lamps: THREE.Vector3[] = [];
-    for (const key of ['px', 'nx'] as const) {
-      const f = frames[key];
-      const n = Math.max(1, Math.floor((f.len - 1.5) / 4.4));
-      const step = f.len / n;
-      for (let i = 0; i < n; i++) {
-        windows.push(addArchedWindow(parts, f.m, step * (i + 0.5), { width: 1.5, y0: 5.2, y1: 7.4 }));
-        if (i > 0) lamps.push(addWallSconce(parts, f.m, step * i, 4.75));
-      }
-      if (n === 1) for (const t of [0.2, 0.8]) lamps.push(addWallSconce(parts, f.m, f.len * t, 4.75));
-    }
-    for (const key of ['pz', 'nz'] as const) {
-      const f = frames[key];
-      const n = Math.max(2, Math.round(f.len / 6));
-      for (let i = 0; i < n; i++) lamps.push(addWallSconce(parts, f.m, (f.len * (i + 0.5)) / n, 4.75));
-    }
-
-    // Coffered timber ceiling: main beams along Z, cross beams along X, perimeter crown.
-    const dark: THREE.BufferGeometry[] = [];
-    const nMain = Math.max(2, Math.round(lenX / 4.2));
-    for (let i = 1; i < nMain; i++) {
-      const x = minX + (i * lenX) / nMain;
-      dark.push(bakeVertexShade(box(0.34, 0.5, lenZ, x, H - 0.25, cz, 2.4), 0.92));
-      dark.push(box(0.4, 0.06, lenZ, x, H - 0.52, cz, 2.4));
-      // Corbels where the beam meets the ±Z walls.
-      for (const sz of [-1, 1]) {
-        dark.push(box(0.4, 0.7, 0.6, x, H - 0.85, sz > 0 ? maxZ - 0.3 : minZ + 0.3));
-      }
-    }
-    const nCross = Math.max(2, Math.round(lenZ / 4.2));
-    for (let j = 1; j < nCross; j++) {
-      const z = minZ + (j * lenZ) / nCross;
-      dark.push(bakeVertexShade(box(lenX, 0.34, 0.24, cx, H - 0.17, z, 2.4), 0.88));
-    }
-    for (const f of Object.values(frames)) {
-      const L = f.len + 2 * CD + 0.4;
-      const local = [
-        box(L, 0.16, 0.18, f.len / 2, H - 0.08, 0.09),
-        bakeVertexShade(box(L, 0.1, 0.3, f.len / 2, H - 0.21, 0.15), 0.85),
-        box(L, 0.08, 0.4, f.len / 2, H - 0.3, 0.2),
-      ];
-      pushXf(dark, f.m, ...local);
-    }
-    parts.darkEnv.push(...dark);
-
-    const clip = (p: THREE.Vector3, d: THREE.Vector3) => {
-      let t = Infinity;
-      if (d.x < -1e-4) t = Math.min(t, (minX + 1 - p.x) / d.x);
-      if (d.x > 1e-4) t = Math.min(t, (maxX - 1 - p.x) / d.x);
-      if (d.z < -1e-4) t = Math.min(t, (minZ + 1 - p.z) / d.z);
-      if (d.z > 1e-4) t = Math.min(t, (maxZ - 1 - p.z) / d.z);
-      return t;
-    };
-    const shaftSources = windows
-      .map((w) => windowShaftSource(w, clip))
-      .filter((s): s is ShaftSource => !!s);
-
+  /** Materials for the grand-architecture slots (with the dollhouse cutaway where they touch the envelope). */
+  private grandSlotMaterials(
+    parts: Parts,
+    bands: GlowBands,
+    env: EnvelopeShape,
+  ): Pick<Record<PartSlot, THREE.Material | null>, 'marble' | 'gilt' | 'iron' | 'coffer' | 'vault' | 'gallery' | 'ceilingWood' | 'fresco' | 'sky'> {
+    const g = this.grand;
+    const cut = <T extends THREE.Material>(m: T): T => applyEnvelopeCutaway(m, env) as T;
+    const has = (slot: PartSlot) => parts[slot].length > 0;
+    const gallery = this.mats.walnut.clone();
+    gallery.vertexColors = true;
+    this.ownedMaterials.push(gallery);
     return {
-      envelope: { kind: 'rect', minX, maxX, minZ, maxZ, ceilY: H, band: 1.3 },
-      windows,
-      lamps,
-      shaftSources,
-      anchorsFor: (x, z) => [new THREE.Vector3(x, H, z)],
-      inner: { minX: minX + 1.4, maxX: maxX - 1.4, minZ: minZ + 1.4, maxZ: maxZ - 1.4 },
+      marble: has('marble') ? cut(g.marble()) : null,
+      gilt: has('gilt') ? cut(g.gilt()) : null,
+      iron: has('iron') ? cut(applyCameraDitherFade(g.iron(), 0.5, 1.4)) : null,
+      coffer: has('coffer') ? cut(g.coffer(bands)) : null,
+      vault: has('vault') ? cut(g.vault(this.mats.oak, bands)) : null,
+      gallery: cut(gallery),
+      ceilingWood: gallery,
+      fresco: has('fresco') ? cut(g.fresco()) : null,
+      sky: has('sky') ? g.sky() : null,
     };
   }
-
-  // -------------------------------------------------------------------------
-  // Grand Rotunda: N-gon drum, arched cases, fluted pilasters, coffered dome
-  // -------------------------------------------------------------------------
-
-  private buildRotunda(parts: Parts, spec: ArchitectureSpec): RoomResult {
-    const outer = Math.max(
-      spec.rotundaRings[spec.rotundaRings.length - 1] ?? 9,
-      ...spec.bays.map((b) => Math.hypot(b.x, b.z)),
-      spec.centerRadius + 2,
-    );
-    const R = outer + 4.5; // apothem of the drum
-    const N = Math.max(24, Math.round((2 * Math.PI * R) / 4.4));
-    const faceW = 2 * R * Math.tan(Math.PI / N);
-    const Rv = R / Math.cos(Math.PI / N);
-    const SPRING = CEILING_Y_ROTUNDA;
-    const rise = THREE.MathUtils.clamp(R * 0.42, 5, 14);
-    const ro = THREE.MathUtils.clamp(R * 0.09, 1.4, 3);
-    const thetaOc = Math.asin(ro / Rv);
-    const yOc = SPRING + rise * Math.cos(thetaOc);
-
-    // Floor + marquetry compass rose.
-    const floorGeo = new THREE.CircleGeometry(Rv + 0.2, N * 2);
-    floorGeo.rotateX(-Math.PI / 2);
-    this.addStatic(floorGeo, this.mats.floor, { receive: true });
-    const inlay = new THREE.CircleGeometry(spec.centerRadius, 128);
-    inlay.rotateX(-Math.PI / 2);
-    inlay.translate(0, 0.004, 0);
-    parts.inlay.push(inlay);
-
-    const windows: WindowInfo[] = [];
-    const lamps: THREE.Vector3[] = [];
-    const pilW = 0.56;
-    const winW = Math.min(1.5, faceW * 0.42);
-    for (let j = 0; j < N; j++) {
-      const phi = ((j + 0.5) / N) * Math.PI * 2;
-      const c = Math.cos(phi);
-      const s = Math.sin(phi);
-      // Plaster face (outward normal; BackSide material).
-      const wall = new THREE.PlaneGeometry(faceW + 0.04, SPRING);
-      wall.rotateY(Math.PI / 2 - phi);
-      wall.translate(R * c, SPRING / 2, R * s);
-      parts.plaster.push(wall);
-
-      // Face frame: start vertex at local x = 0.
-      const d = new THREE.Vector3(-s, 0, c);
-      const start = new THREE.Vector3(R * c, 0, R * s).addScaledVector(d, -faceW / 2);
-      const m = wallFrame(start.x, start.z, -c, -s);
-      const inset = pilW / 2 + 0.1;
-      buildWallRun(parts, m.clone().multiply(new THREE.Matrix4().makeTranslation(inset, 0, 0)), faceW - inset * 2, {
-        arched: true,
-        ladders: j % 3 === 0 ? 1 : 0,
-      });
-      buildPilaster(parts, m, 0, SPRING - 0.47, pilW);
-      windows.push(addArchedWindow(parts, m, faceW / 2, { width: winW, y0: 6.4, y1: 9.5 }));
-      if (j % 2 === 0) lamps.push(addWallSconce(parts, m, faceW / 2, 5.35));
-      // Entablature below the dome's spring line.
-      const ent = [
-        box(faceW + 0.12, 0.22, 0.42, faceW / 2, SPRING - 0.51, 0.21),
-        bakeVertexShade(box(faceW + 0.14, 0.18, 0.56, faceW / 2, SPRING - 0.31, 0.28), 0.85),
-        box(faceW + 0.16, 0.22, 0.7, faceW / 2, SPRING - 0.11, 0.35),
-      ];
-      pushXf(parts.darkEnv, m, ...ent);
-      pushXf(parts.brassEnv, m, box(faceW + 0.13, 0.03, 0.02, faceW / 2, SPRING - 0.41, 0.43));
-    }
-
-    // Coffered dome (BackSide) + oculus lantern.
-    const domeGeo = new THREE.SphereGeometry(Rv, Math.max(64, N * 2), 20, 0, Math.PI * 2, thetaOc, Math.PI / 2 - thetaOc);
-    domeGeo.scale(1, rise / Rv, 1);
-    domeGeo.translate(0, SPRING, 0);
-    parts.dome.push(domeGeo);
-    const lantern = new THREE.CylinderGeometry(ro, ro, 0.6, 48, 1, true);
-    lantern.translate(0, yOc + 0.3, 0);
-    parts.dome.push(lantern);
-    this.domeMat = this.props.domeCoffer(N);
-
-    const sky = new THREE.CircleGeometry(ro, 48);
-    sky.rotateX(Math.PI / 2);
-    sky.translate(0, yOc + 0.6, 0);
-    parts.glass.push(sky);
-    parts.brassEnv.push(new THREE.TorusGeometry(ro, 0.1, 8, 64).rotateX(Math.PI / 2).translate(0, yOc, 0));
-    parts.brassEnv.push(new THREE.TorusGeometry(ro + 0.25, 0.05, 6, 64).rotateX(Math.PI / 2).translate(0, yOc - 0.05, 0));
-
-    // Dome ribs: meridians on every second pilaster, three latitude rings.
-    const eMax = Math.PI / 2 - thetaOc;
-    for (let k = 0; k < N; k += 2) {
-      const rib = new THREE.TorusGeometry(Rv - 0.12, 0.1, 5, 28, eMax);
-      rib.scale(1, rise / Rv, 1);
-      rib.rotateY(-(k / N) * Math.PI * 2);
-      rib.translate(0, SPRING, 0);
-      parts.darkEnv.push(rib);
-    }
-    for (const t of [0.3, 0.58, 0.82]) {
-      const e = eMax * t;
-      const ringG = new THREE.TorusGeometry(Rv * Math.cos(e) - 0.12, 0.08, 5, Math.max(64, N * 2));
-      ringG.rotateX(Math.PI / 2);
-      ringG.translate(0, SPRING + rise * Math.sin(e) - 0.02, 0);
-      parts.darkEnv.push(ringG);
-    }
-
-    // Daylight: oculus shaft + the most sun-facing drum windows.
-    const clip = (p: THREE.Vector3, dir: THREE.Vector3) => {
-      const a = dir.x * dir.x + dir.z * dir.z;
-      if (a < 1e-6) return 100;
-      const b = 2 * (p.x * dir.x + p.z * dir.z);
-      const cc = p.x * p.x + p.z * p.z - (R - 1) * (R - 1);
-      const disc = b * b - 4 * a * cc;
-      if (disc < 0) return 0;
-      return (-b + Math.sqrt(disc)) / (2 * a);
-    };
-    const Ldir = SUN_DIR.clone().negate();
-    const shaftSources: ShaftSource[] = [];
-    const oc = new THREE.Vector3(0, yOc, 0);
-    shaftSources.push({ outline: circularOutline(0, yOc, 0, ro * 0.92, 10), maxLength: clip(oc, Ldir) });
-    const sunny = windows
-      .map((w) => ({ w, dot: w.inward.dot(Ldir) }))
-      .filter((e) => e.dot > 0.45)
-      .sort((a, b) => b.dot - a.dot)
-      .slice(0, 5);
-    for (const { w } of sunny) {
-      const src = windowShaftSource(w, (p, dd) => clip(p.clone().addScaledVector(dd, 0.5), dd));
-      if (src) shaftSources.push(src);
-    }
-
-    const domeY = (x: number, z: number) => {
-      const r = Math.min(Math.hypot(x, z) / Rv, 0.999);
-      return SPRING + rise * Math.sqrt(1 - r * r);
-    };
-    const inner = R - 1.6;
-    return {
-      envelope: { kind: 'circle', radius: R, springY: SPRING, band: 1.4 },
-      windows,
-      lamps,
-      shaftSources,
-      anchorsFor: (x, z) => {
-        if (Math.hypot(x, z) < ro + 0.4) {
-          // Centre pendant: three cords splayed to the oculus rim.
-          return [0, 1, 2].map((i) => {
-            const a = (i / 3) * Math.PI * 2 + Math.PI / 6;
-            return new THREE.Vector3(Math.cos(a) * (ro + 0.25), yOc - 0.05, Math.sin(a) * (ro + 0.25));
-          });
-        }
-        return [new THREE.Vector3(x, domeY(x, z) - 0.15, z)];
-      },
-      inner: { minX: -inner, maxX: inner, minZ: -inner, maxZ: inner },
-    };
-  }
-
-  // -------------------------------------------------------------------------
 
   /** Woven runners down the walkways between rows of bays / tables. */
   private placeRunners(
@@ -716,11 +501,16 @@ export class Architecture {
     this.poolMat.opacity = this.rig.poolOpacity;
     this.bulbMat.emissiveIntensity = this.rig.bulbEmissive;
     this.mats.wall.color.lerpColors(this.wallEvening, this.wallDay, mix);
-    if (this.domeMat) this.domeMat.color.lerpColors(this.domeEvening, this.domeDay, mix);
     this.glassMat.emissive.lerpColors(GLASS_NIGHT, GLASS_DAY, mix);
     this.glassMat.emissiveIntensity = this.rig.windowGlow;
     if (this.signFaceMat) this.signFaceMat.emissiveIntensity = THREE.MathUtils.lerp(0.22, 0.05, mix);
     this.shafts.update(time, mix);
+    this.ocShaft?.update(time, mix);
+    if (this.ocPoolMat) {
+      this.ocPoolMat.opacity = 0.34 * mix + 0.09 * (1 - mix);
+      this.ocPoolMat.color.setRGB(1, THREE.MathUtils.lerp(0.82, 0.95, mix), THREE.MathUtils.lerp(1.0, 0.82, mix));
+    }
+    this.grand.update(mix, THREE.MathUtils.clamp(this.rig.bulbEmissive / 2.8, 0, 1));
     this.centrepiece?.update(dt);
 
     const dustMat = this.dust.material as THREE.PointsMaterial;
@@ -753,7 +543,9 @@ export class Architecture {
     for (const g of geos) g.dispose();
     this.bookends?.dispose();
     this.shafts.dispose();
+    this.ocShaft?.dispose();
     this.centrepiece?.dispose();
+    this.grand.dispose();
     for (const m of this.ownedMaterials) m.dispose();
     for (const t of this.ownedTextures) t.dispose();
     this.props.dispose();

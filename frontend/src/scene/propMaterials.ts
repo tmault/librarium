@@ -120,16 +120,17 @@ function drawLeather(ctx: Ctx, bump: boolean): void {
       ctx.restore();
     }
   }
-  // Blotter half: smooth satin with gold tooled double border.
+  // Blotter half: smooth green satin with gold tooled double border.
   const bx = 512;
   const grad = ctx.createLinearGradient(bx, 0, W, H);
   if (bump) {
     grad.addColorStop(0, '#848484');
     grad.addColorStop(1, '#7c7c7c');
   } else {
-    grad.addColorStop(0, '#521a17');
-    grad.addColorStop(0.5, '#4a1614');
-    grad.addColorStop(1, '#3e1110');
+    // Deep bottle-green desk leather: a cool accent against the mahogany and oxblood.
+    grad.addColorStop(0, '#22432f');
+    grad.addColorStop(0.5, '#1b3626');
+    grad.addColorStop(1, '#142a1d');
   }
   ctx.fillStyle = grad;
   ctx.fillRect(bx, 0, 512, H);
